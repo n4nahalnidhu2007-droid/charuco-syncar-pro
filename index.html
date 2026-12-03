@@ -478,41 +478,30 @@
       if (peerPill) peerPill.addEventListener('click', () => window.selectDrawerTab('sync'));
     })();
   </script>
-
-  <!-- STAGE 2: MODULAR ES ENGINE ENTRY -->
-    <!-- STAGE 2: DIAGNOSTIC MODULE LOADER + INSTANT DEVICE NAME -->
+  <!-- STAGE 2: MODULAR ES ENGINE ENTRY (MATCHES "Js/" FOLDER) -->
   <script type="module">
     (async () => {
-      const files = [
-        './js/state.js',
-        './js/charuco.js',
-        './js/scene3d.js',
-        './js/spatial_ai.js',
-        './js/sync_main.js'
-      ];
+      const files = ['./Js/state.js', './Js/charuco.js', './Js/scene3d.js', './Js/spatial_ai.js', './Js/sync_main.js'];
       for (const f of files) {
         try {
-          const r = await fetch(f, { cache: 'no-store' });
+          const r = await fetch(f);
           if (!r.ok) {
-            window.showBootError(`Missing file: ${f} (HTTP ${r.status}) — check name & js/ folder.`);
-            return;
-          }
-          const txt = await r.text();
-          if (txt.trim().startsWith('```')) {
-            window.showBootError(`Extra backticks (\`\`\`) found in ${f} — remove first/last line!`);
+            window.showBootError('Missing file: ' + f + ' (HTTP ' + r.status + ')');
             return;
           }
         } catch (e) {
-          window.showBootError(`Fetch failed for ${f}: ${e.message}`);
+          window.showBootError('Network error checking ' + f + ': ' + e.message);
           return;
         }
       }
       try {
-        await import('./js/sync_main.js');
+        await import('./Js/sync_main.js');
       } catch (err) {
-        window.showBootError(`JS/CDN Error: ${err?.message || err}`);
+        window.showBootError('Module error: ' + (err?.message || String(err)));
       }
     })();
   </script>
 </body>
 </html>
+
+
