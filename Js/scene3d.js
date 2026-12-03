@@ -1,0 +1,711 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import {
+  $, clamp, wrapDeg, uidGen, toast, escapeHtml,
+  MAX_OBJECTS, STATE, isHost, canUseVR, isARTrackingMode, getSelectedObj, hooks
+} from './state.js';
+import { masterBoardCanvas } from './charuco.js';
+
+export const glCanvas = $('gl-canvas');
+export const ovCanvas = $('overlay-canvas');
+export const ovCtx = ovCanvas.getContext('2d');
+export const stereoVidCanvas = $('stereo-video-canvas');
+export const stereoVidCtx = stereoVidCanvas.getContext('2d');
+export const camVideo = $('ar-video');
+
+export const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+export const scene = new THREE.Scene();
+export const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.01, 25);
+camera.position.set(0, 0.32, 0.44);
+scene.add(camera);
+
+export const stereoCam = new THREE.StereoCamera();
+stereoCam.eyeSep = STATE.ipdMm * 0.001;
+
+export const controls = new OrbitControls(camera, glCanvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.target.set(0, 0.04, 0);
+
+scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x0f172a, 1.1));
+const keyLight = new THREE.DirectionalLight(0xffffff, 1.2);
+keyLight.position.set(1.5, 2.5, 1.8);
+scene.add(keyLight);
+const rimLight = new THREE.DirectionalLight(0x22d3ee, 0.55);
+rimLight.position.set(-1.5, 1.2, -1.5);
+scene.add(rimLight);
+
+export const anchorGroup = new THREE.Group();
+scene.add(anchorGroup);
+export const simBoardGroup = new THREE.Group();
+anchorGroup.add(simBoardGroup);
+export const alignmentGroup = new THREE.Group();
+anchorGroup.add(alignmentGroup);
+export const anchorDotsGroup = new THREE.Group();
+anchorGroup.add(anchorDotsGroup);
+
+export const selectionRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.036, 0.042, 40),
+  new THREE.MeshBasicMaterial({ color: 0x22d3ee, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+);
+selectionRing.rotation.x = -Math.PI / 2;
+selectionRing.position.y = 0.0012;
+anchorGroup.add(selectionRing);
+
+// Phase 1 Hand Occlusion Spheres
+export const handOcclGroup = new THREE.Group();
+handOcclGroup.visible = false;
+camera.add(handOcclGroup);
+export const handJointMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, colorWrite: false, depthWrite: true });
+const handJointGeo = new THREE.SphereGeometry(0.011, 10, 10);
+export const handJointMeshes = Array.from({ length: 21 }, () => {
+  const m = new THREE.Mesh(handJointGeo, handJointMat);
+  m.renderOrder = -10;
+  m.visible = false;
+  handOcclGroup.add(m);
+  return m;
+});
+
+export function dispose3D(grp) {
+  if (!grp) return;
+  grp.traverse((ch) => {
+    if (ch.geometry) ch.geometry.dispose();
+    if (ch.material) (Array.isArray(ch.material) ? ch.material : [ch.material]).forEach((m) => m.dispose());
+  });
+}
+
+export function rebuildBoardVisuals() {
+  while (simBoardGroup.children.length) dispose3D(simBoardGroup.children.pop());
+  while (alignmentGroup.children.length) dispose3D(alignmentGroup.children.pop());
+  const { widthM: W, heightM: H } = STATE.boardConfig;
+  const hw = W * 0.5, hh = H * 0.5;
+
+  alignmentGroup.add(new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-hw, 0.0006, -hh), new THREE.Vector3(hw, 0.0006, -hh),
+      new THREE.Vector3(hw, 0.0006, hh), new THREE.Vector3(-hw, 0.0006, hh), new THREE.Vector3(-hw, 0.0006, -hh)
+    ]),
+    new THREE.LineBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.88 })
+  ));
+  const ax = new THREE.AxesHelper(clamp(W * 0.22, 0.05, 0.12));
+  ax.position.y = 0.001;
+  alignmentGroup.add(ax);
+
+  const tex = new THREE.CanvasTexture(masterBoardCanvas);
+  tex.anisotropy = 8; tex.colorSpace = THREE.SRGBColorSpace;
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(W, H), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.78 }));
+  plane.rotation.x = -Math.PI / 2; simBoardGroup.add(plane);
+  const back = new THREE.Mesh(new THREE.BoxGeometry(W + 0.008, 0.005, H + 0.008), new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 }));
+  back.position.y = -0.003; simBoardGroup.add(back);
+  const grid = new THREE.GridHelper(Math.max(1.2, Math.max(W, H) * 2.5), 24, 0x1e3a5f, 0x0f172a);
+  grid.position.y = -0.006; simBoardGroup.add(grid);
+  updateVisibilityGate();
+}
+
+/* =========================================================================
+   3D OBJECTS (PRESETS, TEXT-TO-3D, GLB/OBJ/STL & RECONCILIATION)
+   ========================================================================= */
+const COLOR_WORDS = {
+  red: '#ef4444', blue: '#3b82f6', green: '#10b981', yellow: '#eab308', orange: '#f97316',
+  purple: '#a855f7', pink: '#ec4899', cyan: '#22d3ee', gold: '#fbbf24', silver: '#cbd5e1',
+  white: '#f8fafc', black: '#1e293b', gray: '#64748b', brown: '#92400e', indigo: '#6366f1'
+};
+const SHAPE_WORDS = {
+  sphere: 'sphere', ball: 'sphere', orb: 'sphere', cube: 'cube', box: 'cube',
+  cylinder: 'cylinder', cone: 'cone', torus: 'torus', ring: 'torus', pyramid: 'pyramid',
+  crystal: 'icosahedron', table: 'table', chair: 'chair', house: 'house',
+  tree: 'tree', rocket: 'rocket', snowman: 'snowman'
+};
+
+export function parseText3D(raw) {
+  const words = (raw || '').trim().toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/);
+  let shape = null, color = '#22d3ee', mat = 'matte', sc = 1.0, wf = false;
+  for (const w of words) {
+    if (!shape && SHAPE_WORDS[w]) shape = SHAPE_WORDS[w];
+    if (COLOR_WORDS[w]) color = COLOR_WORDS[w];
+    if (['metal', 'metallic', 'chrome', 'gold'].includes(w)) mat = 'metal';
+    else if (['glass', 'clear', 'ice'].includes(w)) mat = 'glass';
+    else if (['glow', 'neon'].includes(w)) mat = 'glow';
+    if (w === 'wireframe') wf = true;
+    if (['small', 'tiny', 'mini'].includes(w)) sc = 0.65;
+    if (['big', 'large', 'huge'].includes(w)) sc = 1.45;
+  }
+  return shape ? { shape, color, mat, sc, wf, label: raw.trim().slice(0, 24) } : null;
+}
+
+function buildPresetOrTextMesh(o) {
+  const acc = new THREE.Color(o.color || '#22d3ee'), wf = Boolean(o.wf);
+  const metal = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.25, metalness: 0.85, wireframe: wf });
+  const dark  = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.42, metalness: 0.65, wireframe: wf });
+  const am    = new THREE.MeshStandardMaterial({ color: acc, emissive: acc, emissiveIntensity: 0.32, roughness: 0.22, metalness: 0.45, wireframe: wf });
+  const glow  = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: acc, emissiveIntensity: 0.9, roughness: 0.1, wireframe: wf });
+  const glass = new THREE.MeshStandardMaterial({ color: acc, transparent: true, opacity: 0.34, roughness: 0.08, wireframe: wf });
+  const root = new THREE.Group(), anim = [], exp = [];
+  const add = (geo, mat, x, y, z, ev = [0, 0.02, 0]) => {
+    const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z);
+    m.userData.rest = m.position.clone(); m.userData.exp = new THREE.Vector3(...ev);
+    exp.push(m); root.add(m); return m;
+  };
+
+  if (o.kind === 'text3d') {
+    const sp = o.spec || { shape: 'cube', mat: 'matte' };
+    const mainM = sp.mat === 'glass' ? glass : sp.mat === 'glow' ? glow : sp.mat === 'metal'
+      ? new THREE.MeshStandardMaterial({ color: acc, roughness: 0.2, metalness: 0.9, wireframe: wf })
+      : new THREE.MeshStandardMaterial({ color: acc, roughness: 0.45, metalness: 0.18, wireframe: wf });
+    const s = sp.shape;
+    if (s === 'sphere') add(new THREE.SphereGeometry(0.032, 24, 18), mainM, 0, 0.032, 0);
+    else if (s === 'cube') add(new THREE.BoxGeometry(0.052, 0.052, 0.052), mainM, 0, 0.026, 0);
+    else if (s === 'cylinder') add(new THREE.CylinderGeometry(0.024, 0.024, 0.064, 24), mainM, 0, 0.032, 0);
+    else if (s === 'cone') add(new THREE.ConeGeometry(0.03, 0.066, 24), mainM, 0, 0.033, 0);
+    else if (s === 'pyramid') add(new THREE.ConeGeometry(0.036, 0.058, 4), mainM, 0, 0.029, 0);
+    else if (s === 'torus') { const t = add(new THREE.TorusGeometry(0.026, 0.009, 14, 36), mainM, 0, 0.034, 0); anim.push({ m: t, sx: 0.8, sy: 1.1, sz: 0 }); }
+    else if (s === 'icosahedron') { const ic = add(new THREE.IcosahedronGeometry(0.032, 0), mainM, 0, 0.034, 0); anim.push({ m: ic, sx: 0.5, sy: 1.0, sz: 0 }); }
+    else if (s === 'table') {
+      add(new THREE.BoxGeometry(0.088, 0.007, 0.058), mainM, 0, 0.044, 0, [0, 0.035, 0]);
+      [[-0.036, -0.022], [0.036, -0.022], [-0.036, 0.022], [0.036, 0.022]].forEach(([lx, lz]) => add(new THREE.BoxGeometry(0.006, 0.042, 0.006), dark, lx, 0.021, lz, [lx * 0.5, -0.005, lz * 0.5]));
+    } else if (s === 'chair') {
+      add(new THREE.BoxGeometry(0.044, 0.006, 0.044), mainM, 0, 0.03, 0);
+      add(new THREE.BoxGeometry(0.044, 0.042, 0.006), mainM, 0, 0.054, -0.019, [0, 0.04, -0.02]);
+      [[-0.018, -0.018], [0.018, -0.018], [-0.018, 0.018], [0.018, 0.018]].forEach(([lx, lz]) => add(new THREE.BoxGeometry(0.005, 0.028, 0.005), dark, lx, 0.014, lz));
+    } else if (s === 'house') {
+      add(new THREE.BoxGeometry(0.064, 0.042, 0.054), mainM, 0, 0.021, 0, [0, 0, 0]);
+      const rf = add(new THREE.ConeGeometry(0.052, 0.034, 4), dark, 0, 0.059, 0, [0, 0.045, 0]); rf.rotation.y = Math.PI / 4;
+    } else if (s === 'tree') {
+      add(new THREE.CylinderGeometry(0.007, 0.01, 0.028, 12), dark, 0, 0.014, 0, [0, -0.008, 0]);
+      add(new THREE.ConeGeometry(0.032, 0.036, 16), mainM, 0, 0.042, 0, [0, 0.015, 0]);
+      add(new THREE.ConeGeometry(0.024, 0.032, 16), mainM, 0, 0.064, 0, [0, 0.038, 0]);
+    } else if (s === 'rocket') {
+      add(new THREE.CylinderGeometry(0.015, 0.017, 0.062, 18), mainM, 0, 0.038, 0, [0, 0.015, 0]);
+      add(new THREE.ConeGeometry(0.015, 0.026, 18), dark, 0, 0.082, 0, [0, 0.055, 0]);
+    } else {
+      add(new THREE.SphereGeometry(0.024, 18, 14), mainM, 0, 0.024, 0);
+      add(new THREE.SphereGeometry(0.016, 18, 14), mainM, 0, 0.054, 0, [0, 0.024, 0]);
+      add(new THREE.SphereGeometry(0.011, 16, 12), mainM, 0, 0.076, 0, [0, 0.048, 0]);
+    }
+    return { root, anim, exp };
+  }
+
+  if (o.modelId === 'pavilion') {
+    add(new THREE.BoxGeometry(0.105, 0.007, 0.078), dark, 0, 0.0035, 0, [0, -0.012, 0]);
+    [[-0.036, -0.022], [0.036, -0.022], [-0.036, 0.022], [0.036, 0.022]].forEach(([px, pz]) => add(new THREE.BoxGeometry(0.006, 0.044, 0.006), metal, px, 0.029, pz, [px * 0.7, 0.02, pz * 0.7]));
+    add(new THREE.BoxGeometry(0.062, 0.038, 0.038), glass, 0, 0.028, 0, [0, 0.025, 0]);
+    const mn = add(new THREE.OctahedronGeometry(0.013, 0), glow, 0, 0.029, 0, [0, 0.05, 0]); anim.push({ m: mn, sx: 0, sy: 1.25, sz: 0 });
+    add(new THREE.BoxGeometry(0.112, 0.006, 0.082), am, 0.006, 0.054, 0, [0, 0.052, 0]);
+  } else if (o.modelId === 'atom') {
+    const br = add(new THREE.TorusGeometry(0.038, 0.003, 10, 32), dark, 0, 0.003, 0, [0, -0.012, 0]); br.rotation.x = Math.PI / 2;
+    add(new THREE.CylinderGeometry(0.0035, 0.008, 0.048, 12), metal, 0, 0.026, 0, [0, -0.004, 0]);
+    add(new THREE.SphereGeometry(0.015, 20, 20), glow, 0, 0.064, 0, [0, 0.022, 0]);
+    [{ r: 0.033, tx: 0.45, tz: 0.2, s: 2.1 }, { r: 0.044, tx: -0.6, tz: 0.48, s: -1.6 }, { r: 0.054, tx: 0.8, tz: -0.5, s: 1.2 }].forEach((ob, i) => {
+      const piv = new THREE.Group(); piv.position.y = 0.064; piv.rotation.set(ob.tx, 0, ob.tz);
+      const tr = new THREE.Mesh(new THREE.TorusGeometry(ob.r, 0.0012, 8, 36), am); tr.rotation.x = Math.PI / 2; piv.add(tr);
+      const el = new THREE.Mesh(new THREE.SphereGeometry(0.0052, 12, 12), glow); el.position.set(ob.r, 0, 0); piv.add(el);
+      piv.userData.rest = piv.position.clone(); piv.userData.exp = new THREE.Vector3(0, 0.014 * (i + 1), 0);
+      exp.push(piv); root.add(piv); anim.push({ m: piv, sx: 0, sy: ob.s, sz: 0 });
+    });
+  } else if (o.modelId === 'drone') {
+    add(new THREE.CylinderGeometry(0.048, 0.052, 0.004, 24), dark, 0, 0.002, 0, [0, -0.012, 0]);
+    add(new THREE.BoxGeometry(0.034, 0.011, 0.042), dark, 0, 0.048, 0, [0, 0.015, 0]);
+    add(new THREE.SphereGeometry(0.014, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2), am, 0, 0.053, -0.002, [0, 0.038, 0]);
+    [[-0.032, -0.03], [0.032, -0.03], [-0.032, 0.03], [0.032, 0.03]].forEach(([ax, az]) => {
+      const ag = new THREE.Group(); ag.position.set(ax, 0.048, az);
+      const duct = new THREE.Mesh(new THREE.TorusGeometry(0.015, 0.002, 8, 22), am); duct.rotation.x = Math.PI / 2; ag.add(duct);
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.001, 0.0032), glow); blade.position.y = 0.002; ag.add(blade);
+      ag.userData.rest = ag.position.clone(); ag.userData.exp = new THREE.Vector3(ax * 0.75, 0.02, az * 0.75);
+      exp.push(ag); root.add(ag); anim.push({ m: blade, sx: 0, sy: 18, sz: 0 });
+    });
+  } else {
+    add(new THREE.CylinderGeometry(0.040, 0.048, 0.009, 24), dark, 0, 0.0045, 0, [0, -0.014, 0]);
+    add(new THREE.CylinderGeometry(0.010, 0.018, 0.022, 16), metal, 0, 0.02, 0, [0, -0.004, 0]);
+    const r1 = add(new THREE.TorusGeometry(0.04, 0.0034, 12, 36), metal, 0, 0.068, 0, [0.028, 0.022, 0]); anim.push({ m: r1, sx: 0.85, sy: 0.55, sz: 0 });
+    const r2 = add(new THREE.TorusGeometry(0.029, 0.0028, 12, 32), am, 0, 0.068, 0, [-0.026, 0.018, 0]); r2.rotation.x = Math.PI / 2; anim.push({ m: r2, sx: -0.65, sy: 1.35, sz: 0.35 });
+    const c = add(new THREE.IcosahedronGeometry(0.012, 0), glow, 0, 0.068, 0, [0, 0.056, 0]); anim.push({ m: c, sx: -1, sy: 1.8, sz: 0 });
+  }
+  return { root, anim, exp };
+}
+
+const gltfLoader = new GLTFLoader(), objLoader = new OBJLoader(), stlLoader = new STLLoader();
+export const localBlobCache = new Map();
+export const objectRuntimes = new Map();
+
+async function loadCustomMesh(o) {
+  const ext = (o.fileExt || 'glb').toLowerCase();
+  let buf = null;
+  if (o.kind === 'custom_url' && o.url) {
+    const res = await fetch(o.url); if (!res.ok) throw new Error('HTTP ' + res.status);
+    buf = await res.arrayBuffer();
+  } else if (o.fileData) {
+    const s = atob(o.fileData), arr = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) arr[i] = s.charCodeAt(i);
+    buf = arr.buffer;
+  } else if (localBlobCache.has(o.id)) {
+    buf = localBlobCache.get(o.id);
+  } else throw new Error('Local-only file');
+
+  let raw = null;
+  if (ext === 'glb' || ext === 'gltf') raw = await new Promise((res, rej) => gltfLoader.parse(buf, '', (g) => res(g.scene || g.scenes[0]), rej));
+  else if (ext === 'obj') {
+    raw = objLoader.parse(new TextDecoder().decode(buf));
+    const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(o.color), roughness: 0.4, metalness: 0.25, wireframe: o.wf });
+    raw.traverse((ch) => { if (ch.isMesh) ch.material = mat; });
+  } else if (ext === 'stl') {
+    const g = stlLoader.parse(buf); g.computeVertexNormals();
+    raw = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: new THREE.Color(o.color), roughness: 0.35, metalness: 0.4, wireframe: o.wf }));
+  }
+  const wrap = new THREE.Group(); wrap.add(raw); wrap.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(raw), sz = new THREE.Vector3(), ct = new THREE.Vector3();
+  box.getSize(sz); box.getCenter(ct);
+  const sc = 0.065 / Math.max(sz.x, sz.y, sz.z, 1e-5);
+  raw.scale.multiplyScalar(sc);
+  raw.position.set(-ct.x * sc, -box.min.y * sc, -ct.z * sc);
+  return { root: wrap, anim: [], exp: [] };
+}
+
+const objSig = (o) => `${o.kind}|${o.modelId}|${o.color}|${o.wf}|${o.url || ''}|${o.fileExt || ''}|${o.spec ? JSON.stringify(o.spec) : ''}`;
+
+export async function reconcileSceneObjects() {
+  const ids = new Set(STATE.objects.map((o) => o.id));
+  for (const [id, rt] of objectRuntimes.entries()) {
+    if (!ids.has(id)) { anchorGroup.remove(rt.pivot); dispose3D(rt.root); objectRuntimes.delete(id); }
+  }
+  for (const o of STATE.objects) {
+    const sig = objSig(o);
+    let rt = objectRuntimes.get(o.id);
+    if (!rt) {
+      const pivot = new THREE.Group(); anchorGroup.add(pivot);
+      rt = { pivot, root: null, anim: [], exp: [], spin: 0, sig: '', disp: { px: o.px, py: o.py, pz: o.pz, rx: o.rx, ry: o.ry, rz: o.rz, sc: o.sc, ex: o.ex } };
+      objectRuntimes.set(o.id, rt);
+    }
+    rt.pivot.visible = o.vis !== false;
+    if (rt.sig !== sig) {
+      rt.sig = sig;
+      if (rt.root) { rt.pivot.remove(rt.root); dispose3D(rt.root); rt.root = null; }
+      try {
+        const built = (o.kind === 'preset' || o.kind === 'text3d') ? buildPresetOrTextMesh(o) : await loadCustomMesh(o);
+        if (objectRuntimes.get(o.id) === rt && rt.sig === sig) {
+          rt.root = built.root; rt.anim = built.anim; rt.exp = built.exp; rt.pivot.add(rt.root);
+        } else dispose3D(built.root);
+      } catch (_) {
+        const fb = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.04), new THREE.MeshStandardMaterial({ color: 0xf59e0b, wireframe: true }));
+        fb.position.y = 0.02; rt.root = fb; rt.pivot.add(fb);
+      }
+    }
+  }
+}
+
+export function addSceneObject(overrides = {}, silent = false) {
+  if (!isHost() && !silent) return;
+  if (STATE.objects.length >= MAX_OBJECTS) { toast(`Max ${MAX_OBJECTS} objects reached`, 'warn'); return; }
+  const idx = STATE.objects.length;
+  const ang = idx * 2.4, rad = idx === 0 ? 0 : Math.min(84, 34 + idx * 8);
+  const obj = {
+    id: uidGen('obj'), kind: 'preset', name: 'Gyro-Core', modelId: 'gyro',
+    spec: null, url: null, fileExt: null, fileData: null, localOnly: false, vis: true,
+    px: Math.round(Math.cos(ang) * rad), py: 0, pz: Math.round(Math.sin(ang) * rad * 0.65),
+    rx: 0, ry: 0, rz: 0, sc: 1.0, color: '#22d3ee', spin: true, wf: false, ex: 0,
+    ...overrides
+  };
+  STATE.objects.push(obj);
+  STATE.selectedId = obj.id;
+  reconcileSceneObjects();
+  renderObjList();
+  syncSlidersFromSelected();
+  if (!silent) { hooks.syncRoomState(); toast(`Added ${obj.name}`, 'ok'); }
+}
+
+export function renderObjList() {
+  if ($('obj-count')) $('obj-count').textContent = `${STATE.objects.length} / ${MAX_OBJECTS}`;
+  const box = $('obj-list');
+  if (!box) return;
+  if (!STATE.objects.length) { box.innerHTML = '<div class="muted">No objects on board.</div>'; return; }
+  box.innerHTML = STATE.objects.map((o) => `
+    <div class="obj-item ${o.id === STATE.selectedId ? 'sel' : ''}" data-sel="${o.id}">
+      <span class="obj-name"><span class="dot" style="color:${o.color}"></span><b>${escapeHtml(o.name)}</b></span>
+      <div class="row">
+        <button class="btn sm" data-act="vis" data-id="${o.id}">${o.vis === false ? '🙈' : '👁️'}</button>
+        <button class="btn sm danger" data-act="del" data-id="${o.id}">✕</button>
+      </div>
+    </div>`).join('');
+  box.querySelectorAll('[data-sel]').forEach((row) => row.addEventListener('click', (e) => {
+    if (e.target.closest('button')) return;
+    STATE.selectedId = row.dataset.sel; renderObjList(); syncSlidersFromSelected(); hooks.syncRoomState();
+  }));
+  box.querySelectorAll('[data-act]').forEach((btn) => btn.addEventListener('click', (e) => {
+    e.stopPropagation(); if (!isHost()) return;
+    const idx = STATE.objects.findIndex((x) => x.id === btn.dataset.id);
+    if (idx === -1) return;
+    if (btn.dataset.act === 'vis') STATE.objects[idx].vis = STATE.objects[idx].vis === false;
+    else if (btn.dataset.act === 'del') {
+      localBlobCache.delete(btn.dataset.id);
+      STATE.objects.splice(idx, 1);
+      if (STATE.selectedId === btn.dataset.id) STATE.selectedId = STATE.objects[0]?.id || null;
+    }
+    reconcileSceneObjects(); renderObjList(); syncSlidersFromSelected(); hooks.syncRoomState();
+  }));
+}
+
+export function syncSlidersFromSelected() {
+  const sel = getSelectedObj();
+  if (!sel) return;
+  const setS = (k, val, txt) => { if ($('sl-' + k)) $('sl-' + k).value = val; if ($('val-' + k)) $('val-' + k).textContent = txt; };
+  setS('px', sel.px, `${Math.round(sel.px)} mm`);
+  setS('py', sel.py, `${Math.round(sel.py)} mm`);
+  setS('pz', sel.pz, `${Math.round(sel.pz)} mm`);
+  setS('rx', sel.rx, `${Math.round(sel.rx)}°`);
+  setS('ry', sel.ry, `${Math.round(sel.ry)}°`);
+  setS('rz', sel.rz, `${Math.round(sel.rz)}°`);
+  setS('sc', sel.sc, `${Number(sel.sc).toFixed(2)}x`);
+  $('btn-spin')?.classList.toggle('active', Boolean(sel.spin));
+  $('btn-wire')?.classList.toggle('active', Boolean(sel.wf));
+  $('btn-explode')?.classList.toggle('active', sel.ex > 0.5);
+  document.querySelectorAll('#color-swatches .swatch').forEach((sw) => {
+    sw.classList.toggle('active', sw.dataset.col.toLowerCase() === (sel.color || '').toLowerCase());
+  });
+}
+
+/* =========================================================================
+   CAMERA, 3D VIEW, AR VIEW & ZERO-BUTTON AR-PASSTHROUGH VR MODE
+   ========================================================================= */
+let camStream = null;
+const vrState = { objDrag: false, lx: 0, ly: 0, lastTapTs: 0, lastTapX: 0, lastTapY: 0, hintTimer: null };
+
+export function stopCameraStream() {
+  if (camStream) { camStream.getTracks().forEach((t) => t.stop()); camStream = null; }
+  camVideo.srcObject = null;
+  camVideo.style.display = 'none';
+}
+
+export function updateModeButtons() {
+  $('btn-mode-sim')?.classList.toggle('active', STATE.mode === 'sim');
+  $('btn-mode-ar')?.classList.toggle('active', STATE.mode === 'ar');
+  $('btn-mode-vr')?.classList.toggle('active', STATE.mode === 'vr');
+  $('sim-drag-seg')?.classList.toggle('hidden', STATE.mode !== 'sim' || !isHost());
+  $('btn-sim-orbit')?.classList.toggle('active', STATE.simDragMode === 'orbit');
+  $('btn-sim-edit')?.classList.toggle('active', STATE.simDragMode === 'edit');
+  if ($('txt-engine')) $('txt-engine').textContent = STATE.mode === 'sim' ? '3D VIEW' : STATE.mode === 'vr' ? 'VR MODE' : (STATE.arLocked ? 'AR LOCKED' : 'AR SEARCH');
+}
+
+export function updateVisibilityGate() {
+  const ban = $('scan-banner');
+  if ($('badge-pose-lock')) $('badge-pose-lock').classList.toggle('hidden', !(STATE.mode === 'ar' && STATE.poseSoftLocked));
+  if (STATE.mode === 'sim') {
+    simBoardGroup.visible = true;
+    anchorGroup.visible = true;
+    if (ban) ban.style.display = 'none';
+  } else {
+    simBoardGroup.visible = false;
+    const locked = STATE.arLocked || (STATE.poseSoftLocked && STATE.hasSmoothPose);
+    anchorGroup.visible = locked;
+    if (ban) ban.style.display = (STATE.mode === 'ar' && !locked) ? 'block' : 'none';
+  }
+  alignmentGroup.visible = STATE.overlayOn && STATE.mode !== 'vr';
+  anchorDotsGroup.visible = STATE.overlayOn && STATE.mode !== 'vr' && anchorGroup.visible;
+  selectionRing.visible = STATE.overlayOn && STATE.mode !== 'vr' && isHost() && STATE.objects.length > 0;
+}
+
+export function drawCoverStereoEye(ctx, vid, dx, dy, dw, dh, mirror) {
+  const vw = vid.videoWidth, vh = vid.videoHeight;
+  if (!vw || !vh || !dw || !dh) return;
+  const vAsp = vw / vh, eAsp = dw / dh;
+  let sx = 0, sy = 0, sw = vw, sh = vh;
+  if (vAsp > eAsp) { sw = vh * eAsp; sx = (vw - sw) * 0.5; }
+  else { sh = vw / eAsp; sy = (vh - sh) * 0.5; }
+  ctx.save();
+  if (mirror) { ctx.translate(dx + dw, dy); ctx.scale(-1, 1); ctx.drawImage(vid, sx, sy, sw, sh, 0, 0, dw, dh); }
+  else { ctx.drawImage(vid, sx, sy, sw, sh, dx, dy, dw, dh); }
+  ctx.restore();
+}
+
+async function ensureCameraRunning() {
+  if (camStream && camVideo.readyState >= 2) return true;
+  stopCameraStream();
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: STATE.facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    });
+    camVideo.srcObject = camStream;
+    await camVideo.play();
+    return true;
+  } catch (err) {
+    toast('Camera unavailable: ' + err.message, 'err');
+    return false;
+  }
+}
+
+export async function startARCam() {
+  clearTimeout(vrState.hintTimer);
+  $('vr-exit-hint').style.display = 'none';
+  $('vr-divider').style.display = 'none';
+  $('top-hud').style.display = 'flex';
+  $('bottom-drawer').style.display = 'flex';
+  stereoVidCanvas.style.display = 'none';
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+
+  const ok = await ensureCameraRunning();
+  if (!ok) { switchToSim(); return; }
+  STATE.mode = 'ar';
+  STATE.arLocked = false; STATE.hasSmoothPose = false; STATE.poseSoftLocked = false;
+  controls.enabled = false;
+  camera.position.set(0, 0, 0); camera.quaternion.identity();
+  updateCameraProjection();
+  camVideo.style.transform = STATE.facing === 'user' ? 'scaleX(-1)' : 'none';
+  camVideo.style.display = 'block';
+  updateVisibilityGate(); updateModeButtons(); hooks.updateGazeDotsUI(); hooks.sendParticipantHeartbeat();
+}
+
+export async function startVRMode() {
+  if (!canUseVR()) { toast('VR Mode is available for Phone Viewers & Host', 'warn'); return; }
+  const ok = await ensureCameraRunning();
+  if (!ok) { switchToSim(); return; }
+
+  STATE.mode = 'vr';
+  controls.enabled = false;
+  camera.position.set(0, 0, 0); camera.quaternion.identity();
+  updateCameraProjection();
+
+  camVideo.style.display = 'none';
+  stereoVidCanvas.style.display = 'block';
+  $('top-hud').style.display = 'none';
+  $('bottom-drawer').style.display = 'none';
+  $('vr-divider').style.display = 'block';
+  ovCtx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
+
+  const hint = $('vr-exit-hint');
+  clearTimeout(vrState.hintTimer);
+  hint.style.display = 'block'; hint.style.opacity = '1';
+  vrState.hintTimer = setTimeout(() => {
+    hint.style.opacity = '0';
+    setTimeout(() => { if (STATE.mode === 'vr') hint.style.display = 'none'; }, 460);
+  }, 2200);
+
+  updateVisibilityGate(); updateModeButtons(); hooks.updateGazeDotsUI(); hooks.sendParticipantHeartbeat();
+}
+
+export function exitVRModeToAR() {
+  if (STATE.mode !== 'vr') return;
+  clearTimeout(vrState.hintTimer);
+  $('vr-exit-hint').style.display = 'none';
+  $('vr-divider').style.display = 'none';
+  $('top-hud').style.display = 'flex';
+  $('bottom-drawer').style.display = 'flex';
+  stereoVidCanvas.style.display = 'none';
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+
+  STATE.mode = 'ar';
+  camVideo.style.transform = STATE.facing === 'user' ? 'scaleX(-1)' : 'none';
+  camVideo.style.display = 'block';
+  updateVisibilityGate(); updateModeButtons(); hooks.updateGazeDotsUI(); hooks.sendParticipantHeartbeat();
+  toast('Exited VR Mode', 'ok');
+}
+
+export function switchToSim() {
+  clearTimeout(vrState.hintTimer);
+  $('vr-exit-hint').style.display = 'none';
+  $('vr-divider').style.display = 'none';
+  $('top-hud').style.display = 'flex';
+  $('bottom-drawer').style.display = 'flex';
+  stopCameraStream();
+  stereoVidCanvas.style.display = 'none';
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+  ovCtx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
+
+  STATE.mode = 'sim'; STATE.poseSoftLocked = false; STATE.lastHandLandmarks = [];
+  controls.enabled = (STATE.simDragMode === 'orbit' || !isHost());
+  camera.position.set(0, 0.32, 0.44); controls.target.set(0, 0.04, 0);
+  anchorGroup.position.set(0, 0, 0); anchorGroup.quaternion.identity();
+  updateCameraProjection(); updateVisibilityGate(); updateModeButtons(); hooks.updateGazeDotsUI(); hooks.sendParticipantHeartbeat();
+}
+
+export function setSimOrbit() { STATE.simDragMode = 'orbit'; controls.enabled = true; updateModeButtons(); }
+export function setSimEdit() { if (!isHost()) return; STATE.simDragMode = 'edit'; controls.enabled = false; updateModeButtons(); }
+export function flipCam() {
+  STATE.facing = STATE.facing === 'environment' ? 'user' : 'environment';
+  if (isARTrackingMode()) { stopCameraStream(); STATE.mode === 'vr' ? startVRMode() : startARCam(); }
+}
+export function toggleOverlay() {
+  STATE.overlayOn = !STATE.overlayOn;
+  if ($('btn-overlay')) { $('btn-overlay').textContent = `Overlay: ${STATE.overlayOn ? 'ON' : 'OFF'}`; $('btn-overlay').classList.toggle('active', STATE.overlayOn); }
+  updateVisibilityGate();
+  if (!STATE.overlayOn) ovCtx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
+}
+
+// Double-tap anywhere or press Esc to exit Zero-Button VR Mode
+window.addEventListener('pointerdown', (e) => {
+  if (STATE.mode !== 'vr') return;
+  const now = performance.now();
+  const dt = now - vrState.lastTapTs;
+  const dist = Math.hypot(e.clientX - vrState.lastTapX, e.clientY - vrState.lastTapY);
+  if (dt > 40 && dt < 360 && dist < 75) { vrState.lastTapTs = 0; exitVRModeToAR(); }
+  else { vrState.lastTapTs = now; vrState.lastTapX = e.clientX; vrState.lastTapY = e.clientY; }
+}, { passive: true });
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && STATE.mode === 'vr') exitVRModeToAR(); });
+
+// Host Direct 3D View Object Manipulation
+glCanvas.addEventListener('pointerdown', (e) => {
+  if (STATE.mode === 'sim' && STATE.simDragMode === 'edit' && isHost()) {
+    vrState.objDrag = true; vrState.lx = e.clientX; vrState.ly = e.clientY;
+  }
+});
+window.addEventListener('pointermove', (e) => {
+  if (!vrState.objDrag || STATE.mode !== 'sim' || STATE.simDragMode !== 'edit' || !isHost()) return;
+  const sel = getSelectedObj(); if (!sel) return;
+  const dx = e.clientX - vrState.lx, dy = e.clientY - vrState.ly;
+  vrState.lx = e.clientX; vrState.ly = e.clientY;
+  if (e.shiftKey || e.buttons === 2) {
+    sel.px = clamp(Math.round(sel.px + dx * 0.65), -150, 150);
+    sel.pz = clamp(Math.round(sel.pz + dy * 0.65), -120, 120);
+  } else {
+    sel.ry = wrapDeg(sel.ry + dx * 0.75);
+    sel.rx = wrapDeg(sel.rx + dy * 0.65);
+  }
+  syncSlidersFromSelected(); hooks.syncRoomState();
+});
+window.addEventListener('pointerup', () => { vrState.objDrag = false; });
+glCanvas.addEventListener('wheel', (e) => {
+  if (STATE.mode === 'sim' && STATE.simDragMode === 'edit' && isHost()) {
+    e.preventDefault();
+    const sel = getSelectedObj(); if (!sel) return;
+    sel.sc = clamp(+(sel.sc - e.deltaY * 0.001).toFixed(2), 0.3, 2.5);
+    syncSlidersFromSelected(); hooks.syncRoomState();
+  }
+}, { passive: false });
+
+export function updateCameraProjection() {
+  const sw = window.innerWidth, sh = window.innerHeight;
+  camera.aspect = sw / sh;
+  if (isARTrackingMode() && STATE.lastTrackerRes.w > 0 && STATE.lastTrackerRes.h > 0) {
+    const vw = STATE.lastTrackerRes.w, vh = STATE.lastTrackerRes.h;
+    const fVid = (vh * 0.5) / Math.tan((STATE.fovDeg * Math.PI) / 360);
+    const fScr = fVid * Math.max(sw / vw, sh / vh);
+    camera.fov = (2 * Math.atan((sh * 0.5) / fScr) * 180) / Math.PI;
+  } else {
+    camera.fov = STATE.fovDeg;
+  }
+  camera.updateProjectionMatrix();
+}
+
+export function onResize() {
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  ovCanvas.width = window.innerWidth; ovCanvas.height = window.innerHeight;
+  updateCameraProjection();
+}
+window.addEventListener('resize', onResize);
+
+/* =========================================================================
+   IMU GRAVITY LOCK & 360° SCANNER
+   ========================================================================= */
+function handleOrientation(e) {
+  if (e.beta === null || e.gamma === null) return;
+  const b = (e.beta * Math.PI) / 180, g = (e.gamma * Math.PI) / 180;
+  let gx = -Math.sin(g) * Math.cos(b), gy = Math.sin(b), gz = Math.cos(g) * Math.cos(b);
+  const ang = window.screen?.orientation?.angle || window.orientation || 0;
+  if (ang === 90) [gx, gy] = [-gy, gx];
+  else if (ang === -90 || ang === 270) [gx, gy] = [gy, -gx];
+  else if (ang === 180) { gx = -gx; gy = -gy; }
+  STATE.imuUpCam.set(gx, gy, -gz).normalize();
+  STATE.imuHasReading = true;
+}
+
+export async function toggleGravity() {
+  if (STATE.gravityOn) {
+    window.removeEventListener('deviceorientation', handleOrientation);
+    STATE.gravityOn = false; STATE.imuHasReading = false;
+  } else {
+    if (!STATE.imuSupported) { toast('IMU sensor not available on this device', 'warn'); return; }
+    try {
+      if (typeof DeviceOrientationEvent?.requestPermission === 'function') {
+        if ((await DeviceOrientationEvent.requestPermission()) !== 'granted') return;
+      }
+      window.addEventListener('deviceorientation', handleOrientation, { passive: true });
+      STATE.gravityOn = true;
+      toast('IMU Gravity Z-Axis Lock ON', 'ok');
+    } catch (_) { toast('Could not enable Gravity Lock', 'warn'); }
+  }
+  const txt = `Gravity: ${STATE.gravityOn ? 'ON' : 'OFF'}`;
+  if ($('btn-gravity')) { $('btn-gravity').textContent = txt; $('btn-gravity').classList.toggle('active', STATE.gravityOn); }
+  if ($('btn-panel-gravity')) $('btn-panel-gravity').textContent = `Gravity Lock: ${STATE.gravityOn ? 'ON' : 'OFF'}`;
+}
+
+export function applyPoseFusion(rawPos, rawQuat) {
+  const q = rawQuat.clone();
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q).normalize();
+  const toCam = rawPos.clone().negate().normalize();
+  if (up.dot(toCam) < -0.05) {
+    q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI));
+    up.set(0, 1, 0).applyQuaternion(q).normalize();
+  }
+  if (STATE.gravityOn && STATE.imuHasReading && up.dot(STATE.imuUpCam) > 0.25) {
+    const align = new THREE.Quaternion().setFromUnitVectors(up, STATE.imuUpCam);
+    q.premultiply(new THREE.Quaternion().identity().slerp(align, 0.3)).normalize();
+  }
+  if (!STATE.hasSmoothPose) { STATE.smoothPos.copy(rawPos); STATE.smoothQuat.copy(q); STATE.hasSmoothPose = true; }
+  else {
+    const a = STATE.smoothPos.distanceTo(rawPos) > 0.18 ? 0.16 : 0.36;
+    STATE.smoothPos.lerp(rawPos, a); STATE.smoothQuat.slerp(q, a);
+  }
+}
+
+export function rebuildAnchorDots() {
+  while (anchorDotsGroup.children.length) dispose3D(anchorDotsGroup.children.pop());
+  if (!STATE.scanMap.anchors.length) return;
+  const g = new THREE.SphereGeometry(0.0034, 8, 8);
+  const m = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.85 });
+  STATE.scanMap.anchors.forEach((a) => {
+    const sp = new THREE.Mesh(g, m); sp.position.set(a.x * 0.001, a.y * 0.001, a.z * 0.001);
+    anchorDotsGroup.add(sp);
+  });
+}
+
+export function renderRadarSVG() {
+  const svg = $('scan-radar'); if (!svg) return;
+  const cx = 90, cy = 90, rO = 78, rI = 36;
+  let html = '';
+  for (let i = 0; i < 8; i++) {
+    const a0 = ((i * 45 - 88) * Math.PI) / 180, a1 = (((i + 1) * 45 - 92) * Math.PI) / 180;
+    const x1 = cx + rO * Math.cos(a0), y1 = cy + rO * Math.sin(a0), x2 = cx + rO * Math.cos(a1), y2 = cy + rO * Math.sin(a1);
+    const x3 = cx + rI * Math.cos(a1), y3 = cy + rI * Math.sin(a1), x4 = cx + rI * Math.cos(a0), y4 = cy + rI * Math.sin(a0);
+    const cap = STATE.scanMap.sectors[i], cur = i === STATE.currentSectorIdx;
+    const fill = cap ? (cur ? 'rgba(52,211,153,0.75)' : 'rgba(34,211,238,0.5)') : (cur ? 'rgba(251,191,36,0.35)' : 'rgba(30,41,59,0.8)');
+    html += `<path d="M${x1},${y1} A${rO},${rO} 0 0,1 ${x2},${y2} L${x3},${y3} A${rI},${rI} 0 0,0 ${x4},${y4} Z" fill="${fill}" stroke="${cur ? '#fbbf24' : 'rgba(148,163,184,0.25)'}" stroke-width="${cur ? 2 : 1}"/>`;
+  }
+  const nr = ((STATE.currentAzimuthDeg - 90) * Math.PI) / 180;
+  html += `<circle cx="${cx}" cy="${cy}" r="${rI - 4}" fill="#0f172a"/>`;
+  html += `<line x1="${cx + rI * Math.cos(nr)}" y1="${cy + rI * Math.sin(nr)}" x2="${cx + (rO + 4) * Math.cos(nr)}" y2="${cy + (rO + 4) * Math.sin(nr)}" stroke="#f43f5e" stroke-width="2.5"/>`;
+  svg.innerHTML = html;
+  if ($('scan-sec-cnt')) $('scan-sec-cnt').textContent = `${STATE.scanMap.sectors.filter(Boolean).length}/8`;
+  if ($('scan-anc-cnt')) $('scan-anc-cnt').textContent = `${STATE.scanMap.anchors.length}`;
+}
+
+export function captureScanSector() {
+  const idx = STATE.currentSectorIdx;
+  if (!isHost() || STATE.scanMap.sectors[idx]) return;
+  const base = ((idx * 45 + 22.5) * Math.PI) / 180;
+  const pts = [];
+  for (let i = 0; i < 18; i++) {
+    const ang = base + ((i / 18) - 0.5) * 0.72, rad = 125 + ((i * 23) % 70);
+    pts.push({ x: Math.round(Math.sin(ang) * rad), y: Math.round(8 + ((i * 17) % 52)), z: Math.round(Math.cos(ang) * rad), s: idx });
+  }
+  STATE.scanMap.sectors[idx] = true;
+  STATE.scanMap.anchors = STATE.scanMap.anchors.concat(pts).slice(0, 160);
+  STATE.scanMap.updatedAt = Date.now();
+  rebuildAnchorDots(); renderRadarSVG();
+  if (STATE.scanMap.sectors.filter(Boolean).length === 8) {
+    STATE.scanActive = false;
+    if ($('btn-scan-toggle')) $('btn-scan-toggle').textContent = 'Rescan 360°';
+    toast('360° Scan Complete (8/8)!', 'ok');
+    hooks.syncRoomState();
+  }
+}
+
+hooks.rebuildBoardVisuals = rebuildBoardVisuals;
+hooks.updateVisibilityGate = updateVisibilityGate;
+hooks.updateModeButtons = updateModeButtons;
