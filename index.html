@@ -480,6 +480,39 @@
   </script>
 
   <!-- STAGE 2: MODULAR ES ENGINE ENTRY -->
-  <script type="module" src="./js/sync_main.js"></script>
+    <!-- STAGE 2: DIAGNOSTIC MODULE LOADER + INSTANT DEVICE NAME -->
+  <script type="module">
+    (async () => {
+      const files = [
+        './js/state.js',
+        './js/charuco.js',
+        './js/scene3d.js',
+        './js/spatial_ai.js',
+        './js/sync_main.js'
+      ];
+      for (const f of files) {
+        try {
+          const r = await fetch(f, { cache: 'no-store' });
+          if (!r.ok) {
+            window.showBootError(`Missing file: ${f} (HTTP ${r.status}) — check name & js/ folder.`);
+            return;
+          }
+          const txt = await r.text();
+          if (txt.trim().startsWith('```')) {
+            window.showBootError(`Extra backticks (\`\`\`) found in ${f} — remove first/last line!`);
+            return;
+          }
+        } catch (e) {
+          window.showBootError(`Fetch failed for ${f}: ${e.message}`);
+          return;
+        }
+      }
+      try {
+        await import('./js/sync_main.js');
+      } catch (err) {
+        window.showBootError(`JS/CDN Error: ${err?.message || err}`);
+      }
+    })();
+  </script>
 </body>
 </html>
