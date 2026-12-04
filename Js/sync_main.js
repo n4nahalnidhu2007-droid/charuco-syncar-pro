@@ -455,6 +455,7 @@ bind('btn-gaze-dwell', 'click', () => {
 /* =========================================================================
    3. ERROR-ISOLATED REAL-TIME RENDER & TRACKING LOOP
    ========================================================================= */
+const lerpDeg = (cur, tgt, k) => cur + (((tgt - cur + 540) % 360) - 180) * k;
 let frameIdx = 0, lastT = performance.now(), fpsN = 0, fpsLast = performance.now();
 
 function animate(now) {
@@ -471,10 +472,14 @@ function animate(now) {
     if ($('badge-diag')) $('badge-diag').textContent = `Markers: ${STATE.markerCount}`;
   }
 
-  // 1. Camera / AR Tracking / Hand AI (Isolated Try/Catch)
+  // 1. Camera / AR Tracking / Hand AI (Now runs in BOTH 3D View & AR View!)
   if (STATE.mode === 'sim') {
     controls.update();
     STATE.currentAzimuthDeg = (((Math.atan2(camera.position.x, camera.position.z) * 180) / Math.PI) + 360) % 360;
+    if (STATE.gesturesOn && isHost()) {
+      try { handEngine.run(camVideo, now); } catch (_) {}
+      try { drawOverlay2D(); } catch (_) {}
+    }
   } else if (isARTrackingMode()) {
     const runHands = STATE.gesturesOn && isHost() && (frameIdx % 2 === 1);
     const runCharuco = !STATE.gesturesOn || (frameIdx % 2 === 0);
@@ -526,14 +531,19 @@ function animate(now) {
   if (STATE.scanActive && isHost() && (STATE.mode === 'sim' || STATE.arLocked)) captureScanSector();
   if (frameIdx % 6 === 0 && $('pane-scan')?.classList.contains('active')) renderRadarSVG();
 
-  // 3. Animate Anchored 3D Objects
+  // 3. Animate Anchored 3D Objects (With Shortest-Angle Interpolation)
   let selRt = null;
   for (const o of STATE.objects) {
     const rt = objectRuntimes.get(o.id); if (!rt) continue;
-    const d = rt.disp, k = 0.24;
-    d.px += (o.px - d.px) * k; d.py += (o.py - d.py) * k; d.pz += (o.pz - d.pz) * k;
-    d.rx += (o.rx - d.rx) * k; d.ry += (o.ry - d.ry) * k; d.rz += (o.rz - d.rz) * k;
-    d.sc += (o.sc - d.sc) * k; d.ex += (o.ex - d.ex) * 0.16;
+    const d = rt.disp, k = 0.28;
+    d.px += (o.px - d.px) * k;
+    d.py += (o.py - d.py) * k;
+    d.pz += (o.pz - d.pz) * k;
+    d.rx = lerpDeg(d.rx, o.rx, k);
+    d.ry = lerpDeg(d.ry, o.ry, k);
+    d.rz = lerpDeg(d.rz, o.rz, k);
+    d.sc += (o.sc - d.sc) * k;
+    d.ex += (o.ex - d.ex) * 0.16;
     if (o.spin) rt.spin += dt * 0.65;
 
     rt.pivot.position.set(d.px * 0.001, d.py * 0.001, d.pz * 0.001);
@@ -549,7 +559,7 @@ function animate(now) {
     selectionRing.scale.setScalar(clamp(selRt.disp.sc, 0.5, 2.0) * (1 + Math.sin(now * 0.006) * 0.06));
   }
 
-  // 4. Spatial AR Panels Gaze & Smooth Damping
+  // 4. Spatial AR Panels Cursor & Smooth Damping
   try {
     SpatialOS.updateGaze(now);
     SpatialOS.updateSmooth(dt);
