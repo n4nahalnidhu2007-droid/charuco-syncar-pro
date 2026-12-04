@@ -8,6 +8,7 @@ import {
   MAX_OBJECTS, STATE, isHost, canUseVR, isARTrackingMode, getSelectedObj, hooks
 } from './state.js';
 import { masterBoardCanvas } from './charuco.js';
+import { DepthOcclusion } from './depth_occlusion.js';
 
 export const glCanvas = $('gl-canvas');
 export const ovCanvas = $('overlay-canvas');
@@ -24,6 +25,9 @@ export const scene = new THREE.Scene();
 export const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.01, 25);
 camera.position.set(0, 0.32, 0.44);
 scene.add(camera);
+
+// Initialize universal WebGL2 real-world depth occlusion pre-pass (shared by AI Depth & WebXR)
+DepthOcclusion.init(scene);
 
 export const stereoCam = new THREE.StereoCamera();
 stereoCam.eyeSep = STATE.ipdMm * 0.001;
@@ -596,6 +600,7 @@ export async function startARCam() {
   camVideo.style.transform = STATE.facing === 'user' ? 'scaleX(-1)' : 'none';
   camVideo.style.display = 'block';
   updateVisibilityGate(); updateModeButtons(); hooks.updateGazeDotsUI(); hooks.sendParticipantHeartbeat();
+  hooks.updateDepthUI?.();
 }
 
 export async function startVRMode() {
@@ -603,6 +608,9 @@ export async function startVRMode() {
   applySimCameraPip(false);
   const ok = await ensureCameraRunning();
   if (!ok) { switchToSim(); return; }
+
+  // Hide 2D Inferno canvas during Stereo VR so headset view stays 100% clean (Z-occlusion still runs!)
+  DepthOcclusion.setInfernoMode('off');
 
   STATE.mode = 'vr';
   controls.enabled = false;
@@ -625,6 +633,7 @@ export async function startVRMode() {
   }, 2200);
 
   updateVisibilityGate(); updateModeButtons(); hooks.updateGazeDotsUI(); hooks.sendParticipantHeartbeat();
+  hooks.updateDepthUI?.();
 }
 
 export function exitVRModeToAR() {
@@ -642,6 +651,7 @@ export function exitVRModeToAR() {
   camVideo.style.transform = STATE.facing === 'user' ? 'scaleX(-1)' : 'none';
   camVideo.style.display = 'block';
   updateVisibilityGate(); updateModeButtons(); hooks.updateGazeDotsUI(); hooks.sendParticipantHeartbeat();
+  hooks.updateDepthUI?.();
   toast('Exited VR Mode', 'ok');
 }
 
@@ -656,6 +666,8 @@ export function switchToSim() {
   renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
   ovCtx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
 
+  DepthOcclusion.setInfernoMode('off');
+
   STATE.mode = 'sim'; STATE.poseSoftLocked = false;
   if (STATE.gesturesOn && isHost() && camStream) {
     applySimCameraPip(true);
@@ -668,6 +680,7 @@ export function switchToSim() {
   camera.position.set(0, 0.32, 0.44); controls.target.set(0, 0.04, 0);
   anchorGroup.position.set(0, 0, 0); anchorGroup.quaternion.identity();
   updateCameraProjection(); updateVisibilityGate(); updateModeButtons(); hooks.updateGazeDotsUI(); hooks.sendParticipantHeartbeat();
+  hooks.updateDepthUI?.();
 }
 
 export function setSimOrbit() { STATE.simDragMode = 'orbit'; controls.enabled = true; updateModeButtons(); }
@@ -753,18 +766,15 @@ glCanvas.addEventListener('pointermove', (e) => {
     if (e.shiftKey || e.buttons === 2) {
       moveObjectCameraRelativeXZ(sel, dx, dy);
     } else {
-      // Smooth camera-relative 3D trackball rotation
       rotateObjectCameraRelative(sel, dx * 0.011, dy * 0.011, 0);
     }
     syncSlidersFromSelected();
     hooks.syncRoomState();
   } else if (activePointers.size >= 2) {
     const m = getTwoPointerMetrics();
-    // 1. Pinch Scale
     if (pinchStartDist > 0) {
       sel.sc = clamp(+(pinchStartScale * (m.dist / pinchStartDist)).toFixed(2), 0.3, 2.5);
     }
-    // 2. Smooth 2-Finger Twist Roll
     let dAng = m.ang - lastTwoAngle;
     if (dAng > Math.PI) dAng -= Math.PI * 2;
     if (dAng < -Math.PI) dAng += Math.PI * 2;
@@ -772,7 +782,6 @@ glCanvas.addEventListener('pointermove', (e) => {
     if (Math.abs(dAng) > 0.004 && Math.abs(dAng) < 0.6) {
       rotateObjectCameraRelative(sel, 0, 0, -dAng);
     }
-    // 3. 2-Finger Drag Slide Across Board
     const mdx = m.mx - lastTwoMid.x;
     const mdy = m.my - lastTwoMid.y;
     lastTwoMid = { x: m.mx, y: m.my };
