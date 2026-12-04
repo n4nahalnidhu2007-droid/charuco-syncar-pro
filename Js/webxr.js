@@ -9,6 +9,24 @@ import {
 import { DepthOcclusion } from './depth_occlusion.js';
 import { AIDepthEngine } from './ai_depth.js';
 
+// Guard against Three.js r170 WebXRManager calling XRWebGLBinding.getDepthInformation()
+// on a 'cpu-optimized' ARCore depth session (which causes Chrome InvalidStateError).
+function installXRDepthBindingGuard() {
+  if (typeof window === 'undefined' || !window.XRWebGLBinding) return;
+  const proto = window.XRWebGLBinding.prototype;
+  if (!proto || proto.__syncarDepthGuarded) return;
+  const origGetDepth = proto.getDepthInformation;
+  if (typeof origGetDepth !== 'function') return;
+  proto.getDepthInformation = function guardedGetDepthInformation(...args) {
+    try {
+      return origGetDepth.apply(this, args);
+    } catch (_) {
+      return null;
+    }
+  };
+  proto.__syncarDepthGuarded = true;
+}
+
 export const WebXRStudio = (() => {
   let supported = false;
   let checked = false;
@@ -178,9 +196,11 @@ export const WebXRStudio = (() => {
       return false;
     }
 
+    installXRDepthBindingGuard();
     ensureXRToolbar();
+    $('boot-error-banner')?.classList.add('hidden');
 
-    // PROBLEM 1 FIX: Cleanly stop getUserMedia & AI Depth BEFORE requesting ARCore camera lock
+    // Cleanly stop getUserMedia & AI Depth BEFORE requesting ARCore exclusive camera lock
     if (AIDepthEngine.isEnabled()) AIDepthEngine.disable();
     stopCameraStream();
     DepthOcclusion.setInfernoMode('off');
@@ -222,7 +242,7 @@ export const WebXRStudio = (() => {
     hitTestSource = null;
     hitTestRequested = false;
     hasLiveDepth = false;
-    hasDepthFeature = Boolean(session.depthUsage);
+    hasDepthFeature = session.depthUsage === 'cpu-optimized';
 
     controls.enabled = false;
     simBoardGroup.visible = false;
@@ -249,7 +269,7 @@ export const WebXRStudio = (() => {
       }
     });
 
-    // PROBLEM 5 FIX: Guaranteed clean recovery on Exit button OR Android hardware Back button
+    // Guaranteed clean recovery on Exit button OR Android hardware Back button
     session.addEventListener('end', () => {
       cleanupAfterSessionEnd();
     });
@@ -313,7 +333,6 @@ export const WebXRStudio = (() => {
             if (pose) {
               reticle.visible = true;
               reticle.matrix.fromArray(pose.transform.matrix);
-              // Preview the 3D scene smoothly right on the surface before locking
               const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
               reticle.matrix.decompose(p, q, s);
               anchorGroup.position.lerp(p, 0.35);
@@ -326,8 +345,8 @@ export const WebXRStudio = (() => {
         } catch (_) {}
       }
 
-      // 3. Stream Native 60 FPS Hardware Depth Map into Universal Occlusion Shader
-      if (hasDepthFeature && refSpace && typeof frame.getDepthInformation === 'function') {
+      // 3. Stream Native 60 FPS Hardware Depth Map into Universal Occlusion Shader (strictly cpu-optimized)
+      if (hasDepthFeature && xrSession?.depthUsage === 'cpu-optimized' && refSpace && typeof frame.getDepthInformation === 'function') {
         try {
           const viewerPose = frame.getViewerPose(refSpace);
           if (viewerPose && viewerPose.views && viewerPose.views.length > 0) {
@@ -339,7 +358,7 @@ export const WebXRStudio = (() => {
                 updateToolbarUI();
                 notify();
               }
-              DepthOcclusion.updateWebXRDepth(depthInfo, xrSession?.depthDataFormat || 'luminance-alpha');
+              DepthOcclusion.updateWebXRDepth(depthInfo, xrSession.depthDataFormat || 'luminance-alpha');
             }
           }
         } catch (_) {}
