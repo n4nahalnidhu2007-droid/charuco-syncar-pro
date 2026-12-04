@@ -40,12 +40,15 @@ const VERT_SHADER = /* glsl */ `
 const FRAG_SHADER = /* glsl */ `
   precision highp float;
   uniform sampler2D uDepthTex;
-  uniform vec4 uUvTransform; // (scaleX, scaleY, offsetX, offsetY) for object-fit: cover
+  uniform vec4 uUvTransform;   // (scaleX, scaleY, offsetX, offsetY) for Mono AR / Stereo VR
+  uniform mat4 uNormUvMat;     // WebXR ARCore normDepthBufferFromNormView.matrix
+  uniform float uUseNormMat;   // 1.0 = WebXR ARCore, 0.0 = Depth Anything AI
   uniform float uMirror;
   uniform float uNear;
   uniform float uFar;
   uniform float uBias;
   uniform vec2 uTexelSize;
+  uniform float uVisualAlpha;  // >0 paints live Inferno heatmap inside WebXR
 
   in vec2 vUv;
   out vec4 outColor;
@@ -56,27 +59,44 @@ const FRAG_SHADER = /* glsl */ `
     return packed * 8.0;
   }
 
-  void main() {
-    vec2 camUv = vec2(
-      vUv.x * uUvTransform.x + uUvTransform.z,
-      vUv.y * uUvTransform.y + uUvTransform.w
-    );
-    if (uMirror > 0.5) camUv.x = 1.0 - camUv.x;
-    // Flip Y cleanly in shader (avoids UNPACK_FLIP_Y mobile GPU quirks)
-    vec2 texUv = vec2(camUv.x, 1.0 - camUv.y);
+  vec3 infernoColor(float t) {
+    t = clamp(t, 0.0, 1.0);
+    vec3 c0 = vec3(0.002, 0.001, 0.014);
+    vec3 c1 = vec3(0.333, 0.059, 0.427);
+    vec3 c2 = vec3(0.735, 0.216, 0.330);
+    vec3 c3 = vec3(0.976, 0.549, 0.039);
+    vec3 c4 = vec3(0.988, 0.998, 0.645);
+    if (t < 0.25) return mix(c0, c1, t * 4.0);
+    if (t < 0.50) return mix(c1, c2, (t - 0.25) * 4.0);
+    if (t < 0.75) return mix(c2, c3, (t - 0.50) * 4.0);
+    return mix(c3, c4, (t - 0.75) * 4.0);
+  }
 
-    // Lightweight 5-tap edge-preserving smoothing to stop table flicker
+  void main() {
+    vec2 texUv;
+    if (uUseNormMat > 0.5) {
+      // W3C WebXR normalized view coords have top-left origin (0,0); vUv has bottom-left origin
+      vec2 normView = vec2(vUv.x, 1.0 - vUv.y);
+      texUv = (uNormUvMat * vec4(normView, 0.0, 1.0)).xy;
+    } else {
+      vec2 camUv = vec2(
+        vUv.x * uUvTransform.x + uUvTransform.z,
+        vUv.y * uUvTransform.y + uUvTransform.w
+      );
+      if (uMirror > 0.5) camUv.x = 1.0 - camUv.x;
+      texUv = vec2(camUv.x, 1.0 - camUv.y);
+    }
+
+    // Fast 5-tap edge-preserving smoothing to prevent surface flicker
     float c  = decodeMeters(texUv);
     float l  = decodeMeters(texUv + vec2(-uTexelSize.x, 0.0));
     float r  = decodeMeters(texUv + vec2( uTexelSize.x, 0.0));
     float u  = decodeMeters(texUv + vec2(0.0,  uTexelSize.y));
     float d  = decodeMeters(texUv + vec2(0.0, -uTexelSize.y));
 
-    // Favor slight min-clamped blend so foreground hands/mugs stay crisp
     float avg = (c * 2.0 + l + r + u + d) / 6.0;
-    float zMeters = mix(c, avg, 0.45);
+    float zMeters = mix(c, avg, 0.42);
 
-    // Invalid or far-infinity pixels should not occlude holograms
     if (zMeters <= 0.03 || zMeters >= 7.85) {
       discard;
     }
@@ -84,7 +104,13 @@ const FRAG_SHADER = /* glsl */ `
     float zSafe = clamp(zMeters + uBias, uNear + 0.001, uFar - 0.001);
     float zNdc = ((uFar + uNear) - (2.0 * uFar * uNear) / zSafe) / (uFar - uNear);
     gl_FragDepth = clamp(zNdc * 0.5 + 0.5, 0.0, 1.0);
-    outColor = vec4(0.0);
+
+    if (uVisualAlpha > 0.01) {
+      float closeness = clamp(1.0 - (zMeters / 3.2), 0.0, 1.0);
+      outColor = vec4(infernoColor(closeness), uVisualAlpha);
+    } else {
+      outColor = vec4(0.0);
+    }
   }
 `;
 
@@ -97,9 +123,14 @@ export const DepthOcclusion = (() => {
   let material = null;
   let activeSource = 'none'; // 'none' | 'ai' | 'webxr'
   let occlusionEnabled = false;
-  let biasMeters = 0.022;    // +2.2 cm surface bias prevents flat tables from swallowing model bases
+  let biasMeters = 0.022;
+  let xrVisualOverlay = false;
 
-  // Inferno Heatmap Visualizer ('off' | 'pip' | 'split' | 'overlay')
+  // Reusable zero-GC buffers for 60 FPS WebXR hardware depth
+  let xrMetersBuf = null;
+  const xrNormMat = new THREE.Matrix4();
+
+  // Inferno Heatmap Visualizer for Mono AR ('off' | 'pip' | 'split' | 'overlay')
   let infernoMode = 'off';
   let infernoCanvas = null;
   let infernoCtx = null;
@@ -134,11 +165,14 @@ export const DepthOcclusion = (() => {
       uniforms: {
         uDepthTex: { value: depthTex },
         uUvTransform: { value: new THREE.Vector4(1, 1, 0, 0) },
+        uNormUvMat: { value: xrNormMat },
+        uUseNormMat: { value: 0.0 },
         uMirror: { value: 0.0 },
         uNear: { value: 0.01 },
         uFar: { value: 25.0 },
         uBias: { value: biasMeters },
-        uTexelSize: { value: new THREE.Vector2(1 / 4, 1 / 4) }
+        uTexelSize: { value: new THREE.Vector2(1 / 4, 1 / 4) },
+        uVisualAlpha: { value: 0.0 }
       },
       colorWrite: false,
       depthWrite: true,
@@ -175,7 +209,7 @@ export const DepthOcclusion = (() => {
     }
   }
 
-  // Feed calibrated metric depth (Float32Array in meters) + normalized 0..255 closeness (Uint8Array)
+  // Feed calibrated metric depth (Float32Array in meters) from Depth Anything V2 AI
   function updateDepthFrame(metersArr, norm255Arr, w, h, source = 'ai') {
     if (!quadMesh || !w || !h) return;
     ensureTextureSize(w, h);
@@ -195,7 +229,6 @@ export const DepthOcclusion = (() => {
     }
     depthTex.needsUpdate = true;
 
-    // Update Inferno offscreen buffer if visualization is active
     if (infernoMode !== 'off' && infernoImgData) {
       const dst = infernoImgData.data;
       for (let i = 0; i < len; i++) {
@@ -211,10 +244,36 @@ export const DepthOcclusion = (() => {
     }
   }
 
-  // Compute object-fit: cover UV transform so depth aligns cleanly to Mono AR or Split Stereo VR
+  // Feed Native 60 FPS WebXR ARCore XRCPUDepthInformation (zero GC per frame)
+  function updateWebXRDepth(depthInfo, dataFormat = 'luminance-alpha') {
+    if (!quadMesh || !depthInfo || !depthInfo.width || !depthInfo.height) return;
+    const w = depthInfo.width;
+    const h = depthInfo.height;
+    const len = w * h;
+    if (!xrMetersBuf || xrMetersBuf.length !== len) xrMetersBuf = new Float32Array(len);
+
+    const scale = depthInfo.rawValueToMeters || 0.001;
+    if (dataFormat === 'float32') {
+      const f32 = new Float32Array(depthInfo.data);
+      for (let i = 0; i < len; i++) xrMetersBuf[i] = f32[i] * scale;
+    } else {
+      const u16 = new Uint16Array(depthInfo.data);
+      for (let i = 0; i < len; i++) xrMetersBuf[i] = u16[i] * scale;
+    }
+
+    if (depthInfo.normDepthBufferFromNormView?.matrix) {
+      xrNormMat.fromArray(depthInfo.normDepthBufferFromNormView.matrix);
+    } else {
+      xrNormMat.identity();
+    }
+
+    updateDepthFrame(xrMetersBuf, null, w, h, 'webxr');
+  }
+
+  // Align shader for Mono AR / Stereo VR (Depth Anything V2)
   function syncForViewport(viewW, viewH, camVideo, camera) {
     if (!quadMesh || !material) return;
-    const showQuad = occlusionEnabled && activeSource !== 'none' && (STATE.mode === 'ar' || STATE.mode === 'vr');
+    const showQuad = occlusionEnabled && activeSource === 'ai' && (STATE.mode === 'ar' || STATE.mode === 'vr');
     quadMesh.visible = showQuad;
     if (!showQuad) return;
 
@@ -223,14 +282,13 @@ export const DepthOcclusion = (() => {
     const vAsp = vw / Math.max(1, vh);
     const sAsp = viewW / Math.max(1, viewH);
     let sx = 1, sy = 1, ox = 0, oy = 0;
-    if (sAsp > vAsp) {
-      sy = vAsp / sAsp;
-      oy = (1 - sy) * 0.5;
-    } else {
-      sx = sAsp / vAsp;
-      ox = (1 - sx) * 0.5;
-    }
+    if (sAsp > vAsp) { sy = vAsp / sAsp; oy = (1 - sy) * 0.5; }
+    else { sx = sAsp / vAsp; ox = (1 - sx) * 0.5; }
 
+    material.colorWrite = false;
+    material.transparent = false;
+    material.uniforms.uUseNormMat.value = 0.0;
+    material.uniforms.uVisualAlpha.value = 0.0;
     material.uniforms.uUvTransform.value.set(sx, sy, ox, oy);
     material.uniforms.uMirror.value = STATE.facing === 'user' ? 1.0 : 0.0;
     material.uniforms.uNear.value = camera.near;
@@ -238,9 +296,26 @@ export const DepthOcclusion = (() => {
     material.uniforms.uBias.value = biasMeters;
   }
 
+  // Align shader for Native 60 FPS WebXR ARCore (handles phone orientation matrix automatically)
+  function syncForWebXR(xrCam, fallbackCam) {
+    if (!quadMesh || !material) return;
+    const showQuad = occlusionEnabled && activeSource === 'webxr' && STATE.mode === 'xr';
+    quadMesh.visible = showQuad;
+    if (!showQuad) return;
+
+    material.colorWrite = xrVisualOverlay;
+    material.transparent = xrVisualOverlay;
+    material.uniforms.uUseNormMat.value = 1.0;
+    material.uniforms.uNormUvMat.value.copy(xrNormMat);
+    material.uniforms.uVisualAlpha.value = xrVisualOverlay ? 0.52 : 0.0;
+    material.uniforms.uNear.value = xrCam?.near || fallbackCam?.near || 0.01;
+    material.uniforms.uFar.value = xrCam?.far || fallbackCam?.far || 25.0;
+    material.uniforms.uBias.value = biasMeters;
+  }
+
   function renderInfernoOverlay(camVideo) {
     if (!infernoCanvas || !infernoCtx) return;
-    const active = infernoMode !== 'off' && activeSource !== 'none' && (STATE.mode === 'ar' || STATE.mode === 'sim');
+    const active = infernoMode !== 'off' && activeSource === 'ai' && STATE.mode === 'ar';
     if (!active || !width || !height) {
       infernoCanvas.style.display = 'none';
       return;
@@ -277,7 +352,6 @@ export const DepthOcclusion = (() => {
     if (infernoMode === 'overlay') {
       drawCover(infernoBufCanvas, 0, 0, sw, sh, 0.56);
     } else if (infernoMode === 'split') {
-      // Side-by-side Original | White Divider | Inferno Depth Map (just like the video!)
       const half = Math.floor(sw * 0.5);
       if (camVideo && camVideo.readyState >= 2) drawCover(camVideo, 0, 0, half - 2, sh, 1.0);
       infernoCtx.fillStyle = '#ffffff';
@@ -304,16 +378,18 @@ export const DepthOcclusion = (() => {
   return {
     init,
     updateDepthFrame,
+    updateWebXRDepth,
     syncForViewport,
+    syncForWebXR,
     renderInfernoOverlay,
     setEnabled(on) {
       occlusionEnabled = Boolean(on);
       if (!occlusionEnabled && quadMesh) quadMesh.visible = false;
     },
     isEnabled: () => occlusionEnabled,
-    setBiasCm(cm) {
-      biasMeters = clamp(Number(cm) * 0.01, -0.06, 0.12);
-    },
+    setXRVisualOverlay(on) { xrVisualOverlay = Boolean(on); },
+    isXRVisualOverlay: () => xrVisualOverlay,
+    setBiasCm(cm) { biasMeters = clamp(Number(cm) * 0.01, -0.06, 0.12); },
     getBiasCm: () => Math.round(biasMeters * 1000) / 10,
     setInfernoMode(m) {
       infernoMode = m;
@@ -328,6 +404,7 @@ export const DepthOcclusion = (() => {
     },
     clear() {
       activeSource = 'none';
+      xrVisualOverlay = false;
       if (quadMesh) quadMesh.visible = false;
       if (infernoCanvas) infernoCanvas.style.display = 'none';
     },
