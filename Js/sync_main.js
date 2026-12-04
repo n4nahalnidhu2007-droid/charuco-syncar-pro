@@ -23,6 +23,10 @@ import {
 } from './spatial_ai.js';
 import { DepthOcclusion } from './depth_occlusion.js';
 import { AIDepthEngine } from './ai_depth.js';
+import { WebXRStudio } from './webxr.js';
+
+// Add friendly label for WebXR mode in Joined Devices roster
+MODE_NAMES.xr = 'ARCore XR';
 
 /* =========================================================================
    1. PER-DEVICE ROOM IDENTITY, JOINED ROSTER & FIREBASE / LOCAL SYNC
@@ -288,7 +292,11 @@ function cleanupPresence() {
   }
 }
 
-function leaveRoomToLobby() {
+async function leaveRoomToLobby() {
+  if (WebXRStudio.isActive()) {
+    STATE.mode = 'sim';
+    await WebXRStudio.stop();
+  }
   cleanupPresence();
   if (fbUnsubRoom) { fbUnsubRoom(); fbUnsubRoom = null; }
   if (fbUnsubPeers) { fbUnsubPeers(); fbUnsubPeers = null; }
@@ -304,17 +312,61 @@ hooks.syncRoomState = syncRoomState;
 hooks.sendParticipantHeartbeat = sendParticipantHeartbeat;
 
 /* =========================================================================
-   2. DEPTH ANYTHING V2 AI + INFERNO VIEW UI (AUTO-INJECTED — NO HTML EDIT!)
+   2. PATH 3 HYBRID DEPTH UI (TIER 1: WEBARCORE XR + TIER 2: DEPTH ANYTHING V2)
    ========================================================================= */
 const INFERNO_LABELS = { off: '🔥 Inferno: OFF', pip: '🔥 Inferno: PiP', split: '🔥 Inferno: Split', overlay: '🔥 Inferno: Overlay' };
 
+let btnModeXR = null;
 let btnTopDepth = null;
 let btnTopInferno = null;
 let badgeDepthStatus = null;
+let badgeXRStatus = null;
 let btnPanelDepth = null;
+let btnPanelXR = null;
 
-function mountDepthUI() {
-  // 1. Add universal quick buttons to Top HUD (works for both Host & Viewers in AR/VR!)
+async function safeSwitchToSim() {
+  if (WebXRStudio.isActive()) {
+    STATE.mode = 'sim';
+    await WebXRStudio.stop();
+  }
+  switchToSim();
+}
+
+async function safeStartARCam() {
+  if (WebXRStudio.isActive()) {
+    STATE.mode = 'ar';
+    await WebXRStudio.stop();
+    return;
+  }
+  await startARCam();
+}
+
+async function safeStartVRMode() {
+  if (WebXRStudio.isActive()) {
+    STATE.mode = 'vr';
+    await WebXRStudio.stop();
+  }
+  await startVRMode();
+}
+
+async function toggleWebXRMode() {
+  await WebXRStudio.toggle(stepSceneObjects);
+  updateDepthUI();
+}
+
+function mountHybridDepthUI() {
+  // 1. Add Tier 1 "⚡ ARCore XR" button right next to 3D / AR / VR mode switcher
+  const modeSeg = $('btn-mode-ar')?.parentElement;
+  if (modeSeg && !$('btn-mode-xr')) {
+    btnModeXR = document.createElement('button');
+    btnModeXR.id = 'btn-mode-xr';
+    btnModeXR.textContent = '⚡ ARCore XR';
+    btnModeXR.title = 'Native 60 FPS Android ARCore SLAM + Hardware Depth';
+    btnModeXR.addEventListener('click', toggleWebXRMode);
+    modeSeg.appendChild(btnModeXR);
+  }
+
+  // 2. Add Tier 2 "🧠 AI Depth" & "🔥 Inferno" quick buttons to Top HUD
   const rightHud = $('btn-overlay')?.parentElement;
   if (rightHud && !$('btn-ai-depth')) {
     btnTopDepth = document.createElement('button');
@@ -334,7 +386,7 @@ function mountDepthUI() {
     rightHud.appendChild(btnTopInferno);
   }
 
-  // 2. Add full Depth Anything V2 Studio Card at top of Tab 5 (#pane-spatial)
+  // 3. Unified Path 3 Hybrid Depth & Spatial Studio Card in Tab 5 (#pane-spatial)
   const paneSpatial = $('pane-spatial');
   if (paneSpatial && !$('card-ai-depth')) {
     const card = document.createElement('div');
@@ -342,7 +394,15 @@ function mountDepthUI() {
     card.className = 'card';
     card.innerHTML = `
       <div class="card-t">
-        <span>🧠 Depth Anything V2 AI Occlusion (Single Camera)</span>
+        <span>⚡ Path 3 Hybrid Depth &amp; Spatial Engine</span>
+        <span id="badge-xr-status" class="badge">Checking XR…</span>
+      </div>
+      <div class="row">
+        <button id="btn-panel-xr" class="btn emerald sm" style="flex:1;">⚡ Launch ARCore XR (60 FPS SLAM + Depth)</button>
+      </div>
+      <div style="height:1px;background:rgba(148,163,184,0.16);margin:2px 0;"></div>
+      <div class="card-t">
+        <span>🧠 Tier 2: Depth Anything V2 AI (Universal + VR Mode)</span>
         <span id="badge-ai-depth" class="badge">Off</span>
       </div>
       <div class="row">
@@ -369,13 +429,17 @@ function mountDepthUI() {
         </label>
       </div>
       <div class="muted">
-        Runs quantized <b>Depth Anything V2 Small</b> in a background Web Worker, auto-calibrated into meters by your ChArUco board. Works on Android, iPhone, Laptops &amp; <b>$5 VR Mode</b>!
+        <b>Tier 1 (ARCore XR):</b> Native 60 FPS Android SLAM + hardware depth (walk off-board). <b>Tier 2 (AI Depth):</b> Works on all cameras &amp; <b>$5 VR Mode</b>.
       </div>
     `;
     paneSpatial.insertBefore(card, paneSpatial.firstChild);
 
+    badgeXRStatus = $('badge-xr-status');
+    btnPanelXR = $('btn-panel-xr');
     badgeDepthStatus = $('badge-ai-depth');
     btnPanelDepth = $('btn-panel-aidepth');
+
+    bind('btn-panel-xr', 'click', toggleWebXRMode);
     bind('btn-panel-aidepth', 'click', toggleAIDepth);
     bind('btn-depth-recal', 'click', () => AIDepthEngine.resetCalibration());
 
@@ -404,6 +468,31 @@ function mountDepthUI() {
     });
   }
 
+  WebXRStudio.setStatusListener((st) => {
+    if (badgeXRStatus) {
+      if (st.active) {
+        badgeXRStatus.textContent = st.hasLiveDepth ? 'ARCore Depth Active' : 'ARCore SLAM Active';
+        badgeXRStatus.className = 'badge ok';
+      } else if (st.supported) {
+        badgeXRStatus.textContent = 'ARCore Ready';
+        badgeXRStatus.className = 'badge cyan';
+      } else if (st.checked) {
+        badgeXRStatus.textContent = 'Use AI Depth (No XR)';
+        badgeXRStatus.className = 'badge';
+      }
+    }
+    if (btnModeXR) {
+      btnModeXR.classList.toggle('active', st.active);
+      btnModeXR.style.opacity = (!st.supported && st.checked) ? '0.55' : '1';
+    }
+    if (btnPanelXR) {
+      btnPanelXR.textContent = st.active
+        ? '✕ Exit ARCore XR Mode'
+        : (st.supported ? '⚡ Launch ARCore XR (60 FPS SLAM + Depth)' : '⚡ ARCore XR (Android Chrome Only)');
+    }
+    updateDepthUI();
+  });
+
   AIDepthEngine.setStatusListener((st) => {
     if (badgeDepthStatus) {
       badgeDepthStatus.textContent = st.text;
@@ -418,16 +507,22 @@ function mountDepthUI() {
     }
     updateDepthUI();
   });
+
+  // Async capability detection on startup
+  WebXRStudio.checkSupport();
 }
 
 function updateDepthUI() {
-  const on = AIDepthEngine.isEnabled();
+  const xrOn = WebXRStudio.isActive();
+  const aiOn = AIDepthEngine.isEnabled();
   const inf = DepthOcclusion.getInfernoMode();
+  if (btnTopDepth) btnTopDepth.classList.toggle('hidden', xrOn);
   if (btnTopInferno) {
-    btnTopInferno.classList.toggle('hidden', !on || STATE.mode !== 'ar');
+    btnTopInferno.classList.toggle('hidden', xrOn || !aiOn || STATE.mode !== 'ar');
     btnTopInferno.textContent = INFERNO_LABELS[inf] || '🔥 Inferno';
     btnTopInferno.classList.toggle('active', inf !== 'off');
   }
+  if (btnModeXR) btnModeXR.classList.toggle('active', xrOn);
   document.querySelectorAll('.inf-mode').forEach((b) => {
     b.classList.toggle('active', b.dataset.inf === inf);
   });
@@ -435,6 +530,10 @@ function updateDepthUI() {
 
 async function toggleAIDepth() {
   if (AIDepthEngine.isLoading()) return;
+  if (WebXRStudio.isActive()) {
+    toast('ARCore Hardware Depth is already active in XR Mode!', 'info');
+    return;
+  }
   if (!AIDepthEngine.isEnabled() && !isARTrackingMode()) {
     await startARCam();
     if (!isARTrackingMode()) return;
@@ -456,7 +555,10 @@ hooks.updateDepthUI = updateDepthUI;
    3. UI BINDINGS & STAGE 1 ACTION BRIDGE
    ========================================================================= */
 Object.assign(window.AR_ACTIONS, {
-  createHostRoom, joinViewerRoom, switchToSim, startARCam, startVRMode,
+  createHostRoom, joinViewerRoom,
+  switchToSim: safeSwitchToSim,
+  startARCam: safeStartARCam,
+  startVRMode: safeStartVRMode,
   setSimOrbit, setSimEdit, flipCam, toggleOverlay, toggleGravity, toggleGestures, toggleARScreen
 });
 
@@ -604,13 +706,50 @@ bind('btn-gaze-dwell', 'click', () => {
 });
 
 /* =========================================================================
-   4. ERROR-ISOLATED REAL-TIME RENDER, TRACKING & AI DEPTH LOOP
+   4. SHARED SCENE OBJECT STEPPER + REAL-TIME RENDER & TRACKING LOOP
    ========================================================================= */
 const lerpDeg = (cur, tgt, k) => cur + (((tgt - cur + 540) % 360) - 180) * k;
+
+function stepSceneObjects(dt, now) {
+  let selRt = null;
+  for (const o of STATE.objects) {
+    const rt = objectRuntimes.get(o.id); if (!rt) continue;
+    const d = rt.disp, k = 0.28;
+    d.px += (o.px - d.px) * k;
+    d.py += (o.py - d.py) * k;
+    d.pz += (o.pz - d.pz) * k;
+    d.rx = lerpDeg(d.rx, o.rx, k);
+    d.ry = lerpDeg(d.ry, o.ry, k);
+    d.rz = lerpDeg(d.rz, o.rz, k);
+    d.sc += (o.sc - d.sc) * k;
+    d.ex += (o.ex - d.ex) * 0.16;
+    if (o.spin) rt.spin += dt * 0.65;
+
+    rt.pivot.position.set(d.px * 0.001, d.py * 0.001, d.pz * 0.001);
+    rt.pivot.rotation.set((d.rx * Math.PI) / 180, (d.ry * Math.PI) / 180 + rt.spin, (d.rz * Math.PI) / 180);
+    rt.pivot.scale.setScalar(d.sc);
+    for (const a of rt.anim) { a.m.rotation.x += a.sx * dt; a.m.rotation.y += a.sy * dt; a.m.rotation.z += a.sz * dt; }
+    for (const m of rt.exp) m.position.copy(m.userData.rest).addScaledVector(m.userData.exp, d.ex);
+    if (o.id === STATE.selectedId) selRt = rt;
+  }
+
+  if (selRt && selectionRing.visible) {
+    selectionRing.position.set(selRt.pivot.position.x, 0.0012, selRt.pivot.position.z);
+    selectionRing.scale.setScalar(clamp(selRt.disp.sc, 0.5, 2.0) * (1 + Math.sin(now * 0.006) * 0.06));
+  }
+}
+
 let frameIdx = 0, lastT = performance.now(), fpsN = 0, fpsLast = performance.now();
 
 function animate(now) {
   requestAnimationFrame(animate);
+
+  // Yield cleanly to WebXR's native 60 FPS setAnimationLoop while ARCore XR is active
+  if (WebXRStudio.isActive()) {
+    lastT = now;
+    return;
+  }
+
   frameIdx++;
   const dt = Math.min(0.05, (now - lastT) / 1000);
   lastT = now;
@@ -688,33 +827,8 @@ function animate(now) {
   if (STATE.scanActive && isHost() && (STATE.mode === 'sim' || STATE.arLocked)) captureScanSector();
   if (frameIdx % 6 === 0 && $('pane-scan')?.classList.contains('active')) renderRadarSVG();
 
-  // 3. Animate Anchored 3D Objects (Shortest-Angle Interpolation)
-  let selRt = null;
-  for (const o of STATE.objects) {
-    const rt = objectRuntimes.get(o.id); if (!rt) continue;
-    const d = rt.disp, k = 0.28;
-    d.px += (o.px - d.px) * k;
-    d.py += (o.py - d.py) * k;
-    d.pz += (o.pz - d.pz) * k;
-    d.rx = lerpDeg(d.rx, o.rx, k);
-    d.ry = lerpDeg(d.ry, o.ry, k);
-    d.rz = lerpDeg(d.rz, o.rz, k);
-    d.sc += (o.sc - d.sc) * k;
-    d.ex += (o.ex - d.ex) * 0.16;
-    if (o.spin) rt.spin += dt * 0.65;
-
-    rt.pivot.position.set(d.px * 0.001, d.py * 0.001, d.pz * 0.001);
-    rt.pivot.rotation.set((d.rx * Math.PI) / 180, (d.ry * Math.PI) / 180 + rt.spin, (d.rz * Math.PI) / 180);
-    rt.pivot.scale.setScalar(d.sc);
-    for (const a of rt.anim) { a.m.rotation.x += a.sx * dt; a.m.rotation.y += a.sy * dt; a.m.rotation.z += a.sz * dt; }
-    for (const m of rt.exp) m.position.copy(m.userData.rest).addScaledVector(m.userData.exp, d.ex);
-    if (o.id === STATE.selectedId) selRt = rt;
-  }
-
-  if (selRt && selectionRing.visible) {
-    selectionRing.position.set(selRt.pivot.position.x, 0.0012, selRt.pivot.position.z);
-    selectionRing.scale.setScalar(clamp(selRt.disp.sc, 0.5, 2.0) * (1 + Math.sin(now * 0.006) * 0.06));
-  }
+  // 3. Animate Scene Objects
+  stepSceneObjects(dt, now);
 
   // 4. Spatial AR Panels Cursor & Smooth Damping
   try {
@@ -754,7 +868,7 @@ function bootApp() {
   try {
     if ($('inp-lobby-name')) $('inp-lobby-name').value = STATE.deviceName;
     if ($('lobby-dev-id-tag')) $('lobby-dev-id-tag').textContent = `ID: ${STATE.deviceId.slice(-6).toUpperCase()}`;
-    mountDepthUI();
+    mountHybridDepthUI();
     onResize();
     applyBoardConfig(STATE.boardConfig, { broadcast: false });
     addSceneObject({ name: 'Gyro-Core', kind: 'preset', modelId: 'gyro', color: '#22d3ee' }, true);
