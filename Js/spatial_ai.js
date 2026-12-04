@@ -11,8 +11,20 @@ import {
 
 const PAGE_TITLES = ['1/3 Controls', '2/3 Quick Spawn', '3/3 3D Keyboard'];
 
+// Update Tab 5 Visual Gesture Guide card label to match Index-Finger Laser Cursor
+(function syncGuideLabels() {
+  const clickCard = document.querySelector('.gest-card[data-gest="PANEL_CLICK"]');
+  if (clickCard) {
+    clickCard.innerHTML = '<div class="gest-ico">👆🎯</div><div><b>Index Laser Cursor + Pinch / Hover</b><div class="muted">Point index finger to steer cursor across panel; quick-pinch (anti-slip) or hold 0.65s to click.</div></div>';
+  }
+  const dragCard = document.querySelector('.gest-card[data-gest="PANEL_DRAG"]');
+  if (dragCard) {
+    dragCard.innerHTML = '<div class="gest-ico">🤏🪟</div><div><b>Titlebar Pinch-Drag</b><div class="muted">Point cursor at top titlebar, pinch &amp; hold, and glide panel smoothly in 3D space.</div></div>';
+  }
+})();
+
 /* =========================================================================
-   1. 3-PAGE EASY-CLICK AR SPATIAL PANELS + SMOOTH GESTURE CONTROLS
+   1. 3-PAGE EASY-CLICK AR SPATIAL PANELS + INDEX-FINGER LASER CURSOR
    ========================================================================= */
 export const SpatialOS = (() => {
   const root = new THREE.Group();
@@ -42,12 +54,30 @@ export const SpatialOS = (() => {
   panelGroup.add(mesh);
 
   let buttons = [];
-  let titlebarRect = { x: 16, y: 12, w: 668, h: 66 };
+  const titlebarRect = { x: 16, y: 12, w: 468, h: 66 };
   let hoveredBtn = null;
   let hoveringTitlebar = false;
-  let dwellStart = 0;
-  let dwellClicked = false;
   let downPos = null;
+
+  // Index-Finger Laser Cursor State (in panel canvas pixels: 0..700, 0..460)
+  const cursor = {
+    visible: false,
+    x: 350,
+    y: 230,
+    tx: 350,
+    ty: 230,
+    locked: false,      // Anti-slip freeze during pre-pinch
+    dragging: false,
+    hoverProg: 0,       // 0..1 for 0.65s Hover-Click ring
+    hoverBtnId: null,
+    hoverStartTs: 0,
+    hoverCooldownUntil: 0,
+    rippleX: 350,
+    rippleY: 230,
+    rippleUntil: 0,
+    lastDrawTs: 0,
+    dirty: true
+  };
 
   function roundRect(x, y, w, h, r) {
     ctx.beginPath();
@@ -77,7 +107,31 @@ export const SpatialOS = (() => {
     ctx.fillText(b.label, b.x + b.w * 0.5, b.y + b.h * 0.5);
   }
 
-  function redraw(hovId = null) {
+  function hitTestPixels(px, py, magnetic = true) {
+    const pad = 10;
+    for (const b of buttons) {
+      if (px >= b.x - pad && px <= b.x + b.w + pad && py >= b.y - pad && py <= b.y + b.h + pad) {
+        return { btn: b, titlebar: false };
+      }
+    }
+    const tr = titlebarRect;
+    if (px >= tr.x && px <= tr.x + tr.w && py >= tr.y && py <= tr.y + tr.h) {
+      return { btn: null, titlebar: true };
+    }
+    if (magnetic && buttons.length) {
+      let best = null, bestD = 36;
+      for (const b of buttons) {
+        const cx = clamp(px, b.x, b.x + b.w);
+        const cy = clamp(py, b.y, b.y + b.h);
+        const d = Math.hypot(px - cx, py - cy);
+        if (d < bestD) { bestD = d; best = b; }
+      }
+      if (best) return { btn: best, titlebar: false };
+    }
+    return { btn: null, titlebar: false };
+  }
+
+  function redraw(hovId = hoveredBtn?.id || null, now = performance.now()) {
     buttons = [];
     ctx.clearRect(0, 0, cv.width, cv.height);
 
@@ -85,37 +139,38 @@ export const SpatialOS = (() => {
     ctx.fillStyle = 'rgba(7, 13, 26, 0.93)';
     roundRect(4, 4, cv.width - 8, cv.height - 8, 24);
     ctx.fill();
-    ctx.strokeStyle = hoveringTitlebar ? '#34d399' : 'rgba(34, 211, 238, 0.72)';
-    ctx.lineWidth = hoveringTitlebar ? 5 : 3.5;
+    ctx.strokeStyle = cursor.dragging ? '#34d399' : (hoveringTitlebar ? '#34d399' : 'rgba(34, 211, 238, 0.75)');
+    ctx.lineWidth = (cursor.dragging || hoveringTitlebar) ? 5 : 3.5;
     ctx.stroke();
 
     // Top Draggable Titlebar
-    ctx.fillStyle = hoveringTitlebar ? 'rgba(52, 211, 153, 0.24)' : 'rgba(30, 41, 59, 0.78)';
+    ctx.fillStyle = (cursor.dragging || hoveringTitlebar) ? 'rgba(52, 211, 153, 0.28)' : 'rgba(30, 41, 59, 0.78)';
     roundRect(titlebarRect.x, titlebarRect.y, titlebarRect.w, titlebarRect.h, 16);
     ctx.fill();
     ctx.fillStyle = '#67e8f9';
     ctx.font = '700 20px Inter, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`≡  AR Panel  •  ${PAGE_TITLES[STATE.arPanelPage]}`, 34, 34);
+    ctx.fillText(`≡  AR Panel  •  ${PAGE_TITLES[STATE.arPanelPage]}`, 32, 34);
     const sel = getSelectedObj();
     ctx.fillStyle = '#94a3b8';
     ctx.font = '600 14px "JetBrains Mono", monospace';
     ctx.fillText(
-      hoveringTitlebar
-        ? 'Pinch & Hold to Drag Panel in 3D Space'
-        : (sel ? `Selected: ${sel.name}  |  ${sel.sc.toFixed(2)}x  |  ${Math.round(sel.ry)}°` : 'No object selected'),
-      34, 60
+      cursor.dragging
+        ? 'Moving AR Panel — Release Pinch to Drop'
+        : hoveringTitlebar
+          ? 'Pinch & Hold Here to Drag Panel'
+          : (sel ? `Selected: ${sel.name} | ${sel.sc.toFixed(2)}x | ${Math.round(sel.ry)}°` : 'No object selected'),
+      32, 59
     );
 
-    // Top-right quick page arrows & close inside header
+    // Header page arrows & close button
     drawButton({ id: 'pgPrev', label: '◀', x: 492, y: 21, w: 54, h: 46, fs: 18 }, hovId);
     drawButton({ id: 'pgNext', label: '▶', x: 554, y: 21, w: 54, h: 46, fs: 18 }, hovId);
     drawButton({ id: 'close',  label: '✕', x: 616, y: 21, w: 54, h: 46, fs: 18, danger: true }, hovId);
 
     // Page Content
     if (STATE.arPanelPage === 0) {
-      // PAGE 1: Object Controls
       [
         { id: 'rotL',  label: '↺ Rot -20°', x: 24,  y: 98,  w: 206, h: 72 },
         { id: 'rotR',  label: '↻ Rot +20°', x: 247, y: 98,  w: 206, h: 72 },
@@ -128,7 +183,6 @@ export const SpatialOS = (() => {
         { id: 'goKb',  label: '⌨️ Keyboard', x: 470, y: 278, w: 206, h: 72, primary: true }
       ].forEach((b) => drawButton(b, hovId));
     } else if (STATE.arPanelPage === 1) {
-      // PAGE 2: Quick Spawn & Presets
       [
         { id: 'sp_gyro',     label: '+ Gyro-Core',  x: 24,  y: 98,  w: 206, h: 76 },
         { id: 'sp_pavilion', label: '+ Pavilion',   x: 247, y: 98,  w: 206, h: 76 },
@@ -140,7 +194,6 @@ export const SpatialOS = (() => {
         { id: 'sp_tree',     label: '+ Pine Tree',   x: 360, y: 286, w: 316, h: 66 }
       ].forEach((b) => drawButton(b, hovId));
     } else {
-      // PAGE 3: 3D AR Keyboard
       ctx.fillStyle = 'rgba(6, 10, 20, 0.92)';
       roundRect(22, 92, 524, 48, 12);
       ctx.fill();
@@ -175,58 +228,95 @@ export const SpatialOS = (() => {
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#94a3b8';
     ctx.font = '600 14px Inter, sans-serif';
-    ctx.fillText('🤏 Pinch Click/Drag  •  🤏↔🤏 2-Hand Resize  •  🖐️ Push/Pull Depth  •  👋 Air Swipe Page', cv.width * 0.5, 424);
+    ctx.fillText('👆 Point to Aim  •  🤏 Pinch or Hold 0.65s to Click  •  🖐️ Depth / Swipe Page', cv.width * 0.5, 424);
+
+    // Click Ripple Feedback Animation
+    if (now < cursor.rippleUntil) {
+      const t = 1 - (cursor.rippleUntil - now) / 260;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cursor.rippleX, cursor.rippleY, 14 + t * 36, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(52, 211, 153, ${(1 - t).toFixed(2)})`;
+      ctx.lineWidth = 4 * (1 - t) + 1;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Draw Index-Finger Laser Cursor Directly on 3D Panel (Works in AR + Stereo VR!)
+    if (cursor.visible && STATE.gazePinchOn) {
+      const cx = cursor.x, cy = cursor.y;
+      const accent = cursor.dragging ? '#34d399' : (cursor.locked ? '#fbbf24' : (hoveredBtn ? '#34d399' : '#22d3ee'));
+
+      ctx.save();
+      // Soft outer glow
+      const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, 28);
+      grad.addColorStop(0, 'rgba(34, 211, 238, 0.55)');
+      grad.addColorStop(1, 'rgba(34, 211, 238, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 28, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Outer guide ring
+      ctx.beginPath();
+      ctx.arc(cx, cy, 17, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      // 0.65s Hover-Click progress arc
+      if (cursor.hoverProg > 0.02 && hoveredBtn && STATE.gazeDwellOn) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, 17, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * cursor.hoverProg);
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 4.5;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      }
+
+      // Crisp inner laser dot
+      ctx.beginPath();
+      ctx.arc(cx, cy, cursor.locked ? 8.5 : 7, 0, Math.PI * 2);
+      ctx.fillStyle = accent;
+      ctx.fill();
+      ctx.strokeStyle = '#04131c';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+    }
 
     if ($('ar-page-badge')) $('ar-page-badge').textContent = `Page ${STATE.arPanelPage + 1}/3`;
     tex.needsUpdate = true;
+    cursor.dirty = false;
+    cursor.lastDrawTs = now;
   }
 
-  function hitTestNDC(nx, ny, magnetic = false) {
-    if (!STATE.arScreenOn) return { btn: null, titlebar: false };
+  function hitTestNDC(nx, ny) {
+    if (!STATE.arScreenOn) return { btn: null, titlebar: false, px: 350, py: 230 };
     ptrNdc.set(nx, ny);
     raycaster.setFromCamera(ptrNdc, camera);
     const hits = raycaster.intersectObject(mesh, false);
-    if (!hits.length || !hits[0].uv) return { btn: null, titlebar: false };
-
+    if (!hits.length || !hits[0].uv) return { btn: null, titlebar: false, px: 350, py: 230 };
     const px = hits[0].uv.x * cv.width;
     const py = (1 - hits[0].uv.y) * cv.height;
-    const pad = 10;
-
-    // Direct or expanded hit-box match
-    for (const b of buttons) {
-      if (px >= b.x - pad && px <= b.x + b.w + pad && py >= b.y - pad && py <= b.y + b.h + pad) {
-        return { btn: b, titlebar: false };
-      }
-    }
-
-    // Check Top Titlebar (for Pinch-Hold Drag)
-    const tr = titlebarRect;
-    if (px >= tr.x && px <= tr.x + tr.w && py >= tr.y && py <= tr.y + tr.h) {
-      return { btn: null, titlebar: true };
-    }
-
-    // Magnetic Gaze Snap to nearest button within 38px when gazing inside panel
-    if (magnetic && buttons.length) {
-      let best = null, bestD = 38;
-      for (const b of buttons) {
-        const cx = clamp(px, b.x, b.x + b.w);
-        const cy = clamp(py, b.y, b.y + b.h);
-        const d = Math.hypot(px - cx, py - cy);
-        if (d < bestD) { bestD = d; best = b; }
-      }
-      if (best) return { btn: best, titlebar: false };
-    }
-
-    return { btn: null, titlebar: false };
+    return { ...hitTestPixels(px, py, true), px, py };
   }
 
   function setPage(idx) {
     STATE.arPanelPage = ((idx % 3) + 3) % 3;
-    redraw(hoveredBtn?.id || null);
+    hoveredBtn = null;
+    cursor.hoverBtnId = null;
+    cursor.hoverProg = 0;
+    redraw(null);
   }
 
-  function triggerButton(b) {
+  function triggerButton(b, rx = cursor.x, ry = cursor.y) {
     if (!b || !isHost()) return;
+    const now = performance.now();
+    cursor.rippleX = rx;
+    cursor.rippleY = ry;
+    cursor.rippleUntil = now + 260;
+
     const sel = getSelectedObj();
     if (b.id === 'pgPrev') setPage(STATE.arPanelPage - 1);
     else if (b.id === 'pgNext') setPage(STATE.arPanelPage + 1);
@@ -260,10 +350,10 @@ export const SpatialOS = (() => {
     } else if (b.key) {
       STATE.arTypedText = (STATE.arTypedText + b.key.toLowerCase()).slice(0, 28);
     }
-    redraw(hoveredBtn?.id || null);
+    redraw(hoveredBtn?.id || null, now);
   }
 
-  // Direct Touch Tap with tap-vs-drag separation (<14px)
+  // Direct Touch Tap on Screen (still works seamlessly alongside hand cursor!)
   glCanvas.addEventListener('pointerdown', (e) => {
     if (!STATE.arScreenOn) return;
     downPos = { x: e.clientX, y: e.clientY };
@@ -275,40 +365,88 @@ export const SpatialOS = (() => {
     if (moved < 14) {
       const nx = (e.clientX / window.innerWidth) * 2 - 1;
       const ny = -(e.clientY / window.innerHeight) * 2 + 1;
-      const hit = hitTestNDC(nx, ny, true);
-      if (hit.btn) triggerButton(hit.btn);
+      const hit = hitTestNDC(nx, ny);
+      if (hit.btn) triggerButton(hit.btn, hit.px, hit.py);
     }
   });
 
+  // Update Index-Finger Laser Cursor from Normalized Camera Hand Coordinates
+  function setFingerCursor(normX, normY, { freeze = false, dragging = false } = {}) {
+    cursor.visible = true;
+    cursor.locked = freeze;
+    cursor.dragging = dragging;
+    if (!freeze) {
+      // Comfortable ergonomic active zone [0.16..0.84] -> full panel [0..cv.width/height]
+      const u = clamp((normX - 0.16) / 0.68, 0, 1);
+      const v = clamp((normY - 0.16) / 0.68, 0, 1);
+      cursor.tx = u * cv.width;
+      cursor.ty = v * cv.height;
+    }
+    cursor.dirty = true;
+  }
+
+  function hideFingerCursor() {
+    if (!cursor.visible) return;
+    cursor.visible = false;
+    cursor.locked = false;
+    cursor.dragging = false;
+    cursor.hoverProg = 0;
+    cursor.hoverBtnId = null;
+    hoveredBtn = null;
+    hoveringTitlebar = false;
+    redraw(null);
+  }
+
+  // Runs every animation frame: smooths cursor, updates 0.65s Hover-Click & redraws cleanly
   function updateGaze(now) {
-    const dots = [$('gaze-center'), $('gaze-left'), $('gaze-right')];
-    if (!STATE.arScreenOn || !STATE.gazePinchOn) {
-      dots.forEach((d) => { if (d) d.classList.remove('hit'); });
-      return;
-    }
-    const { btn, titlebar } = hitTestNDC(0, 0, true);
-    const prevId = hoveredBtn?.id || null;
-    const prevTitle = hoveringTitlebar;
-    hoveredBtn = btn;
-    hoveringTitlebar = titlebar;
+    if (!STATE.arScreenOn) return;
 
-    if ((btn?.id || null) !== prevId || titlebar !== prevTitle) {
-      dwellStart = now;
-      dwellClicked = false;
-      redraw(btn?.id || null);
+    if (cursor.visible && STATE.gazePinchOn) {
+      // Adaptive damping: quick when moving across panel, rock-steady near buttons
+      const dist = Math.hypot(cursor.tx - cursor.x, cursor.ty - cursor.y);
+      const alpha = cursor.locked ? 0 : (dist > 45 ? 0.42 : 0.24);
+      if (alpha > 0) {
+        cursor.x += (cursor.tx - cursor.x) * alpha;
+        cursor.y += (cursor.ty - cursor.y) * alpha;
+        cursor.dirty = true;
+      }
+
+      if (!cursor.locked && !cursor.dragging) {
+        const hit = hitTestPixels(cursor.x, cursor.y, true);
+        if ((hit.btn?.id || null) !== (hoveredBtn?.id || null) || hit.titlebar !== hoveringTitlebar) {
+          hoveredBtn = hit.btn;
+          hoveringTitlebar = hit.titlebar;
+          cursor.hoverBtnId = hit.btn?.id || null;
+          cursor.hoverStartTs = now;
+          cursor.hoverProg = 0;
+          cursor.dirty = true;
+        }
+      }
+
+      // 0.65s Hands-Free Finger Hover-Click
+      if (hoveredBtn && STATE.gazeDwellOn && !cursor.locked && !cursor.dragging && now > cursor.hoverCooldownUntil) {
+        const elapsed = now - cursor.hoverStartTs;
+        cursor.hoverProg = clamp(elapsed / 650, 0, 1);
+        cursor.dirty = true;
+        if (cursor.hoverProg >= 1) {
+          const clickedLabel = hoveredBtn.label;
+          triggerButton(hoveredBtn, cursor.x, cursor.y);
+          cursor.hoverProg = 0;
+          cursor.hoverStartTs = now;
+          cursor.hoverCooldownUntil = now + 780;
+          highlightGestureCard('PANEL_CLICK');
+          setGestHUD(`HOVER CLICK: ${clickedLabel}`, 0, false);
+        }
+      } else if (cursor.hoverProg !== 0) {
+        cursor.hoverProg = 0;
+        cursor.dirty = true;
+      }
     }
 
-    let prog = 0;
-    if (btn && STATE.gazeDwellOn && !dwellClicked) {
-      prog = clamp((now - dwellStart) / 1000, 0, 1);
-      if (prog >= 1) { dwellClicked = true; triggerButton(btn); }
+    const animatingRipple = now < cursor.rippleUntil;
+    if ((cursor.dirty || animatingRipple) && now - cursor.lastDrawTs >= 28) {
+      redraw(hoveredBtn?.id || null, now);
     }
-    dots.forEach((d) => {
-      if (!d) return;
-      d.classList.toggle('hit', Boolean(btn || titlebar));
-      const c = d.querySelector('circle');
-      if (c) c.setAttribute('stroke-dashoffset', String((56.55 * (1 - prog)).toFixed(1)));
-    });
   }
 
   function updateSmooth() {
@@ -320,7 +458,11 @@ export const SpatialOS = (() => {
   }
 
   return {
-    setVisible(on) { root.visible = on; if (on) redraw(null); },
+    setVisible(on) {
+      root.visible = on;
+      if (on) redraw(null);
+      else hideFingerCursor();
+    },
     setPage,
     nextPage(dir = 1) { setPage(STATE.arPanelPage + dir); },
     toggleKeyboard() { setPage(STATE.arPanelPage === 2 ? 0 : 2); },
@@ -329,9 +471,19 @@ export const SpatialOS = (() => {
       targetScale = 1.0;
       toast('AR Panel recentered', 'ok');
     },
+    setFingerCursor,
+    hideFingerCursor,
     isHoveringTitlebar: () => hoveringTitlebar,
     hasHoverButton: () => Boolean(hoveredBtn),
-    clickGazeTarget() { if (hoveredBtn) { triggerButton(hoveredBtn); return true; } return false; },
+    getHoveredButtonLabel: () => hoveredBtn?.label || '',
+    clickCursorTarget() {
+      if (!hoveredBtn) return false;
+      const lbl = hoveredBtn.label;
+      triggerButton(hoveredBtn, cursor.x, cursor.y);
+      cursor.hoverProg = 0;
+      cursor.hoverCooldownUntil = performance.now() + 650;
+      return lbl;
+    },
     getPanelPos: () => targetPos.clone(),
     setPanelXY(x, y) { targetPos.x = clamp(x, -0.28, 0.28); targetPos.y = clamp(y, -0.18, 0.18); },
     getPanelDepth: () => targetPos.z,
@@ -345,11 +497,11 @@ export const SpatialOS = (() => {
 })();
 
 export function updateGazeDotsUI() {
-  const show = STATE.arScreenOn && STATE.gazePinchOn;
-  const stereo = STATE.mode === 'vr';
-  if ($('gaze-center')) $('gaze-center').style.display = (show && !stereo) ? 'block' : 'none';
-  if ($('gaze-left')) $('gaze-left').style.display = (show && stereo) ? 'block' : 'none';
-  if ($('gaze-right')) $('gaze-right').style.display = (show && stereo) ? 'block' : 'none';
+  // Replaced center-stuck gaze dots with the live Index-Finger Laser Cursor drawn right on the 3D Panel!
+  ['gaze-center', 'gaze-left', 'gaze-right'].forEach((id) => {
+    const el = $(id);
+    if (el) el.style.display = 'none';
+  });
 }
 
 export function toggleARScreen() {
@@ -365,7 +517,7 @@ hooks.updateGazeDotsUI = updateGazeDotsUI;
 hooks.toggleARScreen = toggleARScreen;
 
 /* =========================================================================
-   2. 21-JOINT HAND SKELETON + ALL 5 AR PANEL GESTURES + SMART 3 FPS NAP AI
+   2. 21-JOINT HAND SKELETON + INDEX LASER CURSOR + SMART 3 FPS NAP AI
    ========================================================================= */
 const HAND_CONNS = [
   [0, 1], [1, 2], [2, 3], [3, 4],
@@ -407,8 +559,7 @@ class HandGestureEngine {
     this.startObj = null;
 
     // AR Panel gesture states
-    this.pinchDown = false;
-    this.pinchStartTs = 0;
+    this.pinchLatched = false;
     this.panelDragging = false;
     this.panelDragStartHand = { x: 0, y: 0 };
     this.panelDragStartPos = new THREE.Vector3();
@@ -423,7 +574,6 @@ class HandGestureEngine {
     this.palmDepthMoved = false;
     this.summonCooldownUntil = 0;
 
-    // Air Swipe velocity history
     this.swipeTrail = [];
     this.swipeCooldownUntil = 0;
   }
@@ -451,7 +601,7 @@ class HandGestureEngine {
         });
       }
       STATE.handLoading = false;
-      toast('Hand Skeleton & AR Panel Gestures Ready!', 'ok');
+      toast('Index-Finger Laser Cursor & Gestures Ready!', 'ok');
       return true;
     } catch (_) {
       STATE.handLoading = false;
@@ -466,7 +616,7 @@ class HandGestureEngine {
     this.cand = 'NONE';
     this.engaged = 'IDLE';
     this.startObj = null;
-    this.pinchDown = false;
+    this.pinchLatched = false;
     this.panelDragging = false;
     this.panelResizing = false;
     this.palmStartTs = 0;
@@ -474,6 +624,7 @@ class HandGestureEngine {
     STATE.poseSoftLocked = false;
     STATE.lastHandLandmarks = [];
     handOcclGroup.visible = false;
+    SpatialOS.hideFingerCursor();
     highlightGestureCard(null);
     setGestHUD('SHOW HAND TO CAMERA', 0, false);
   }
@@ -483,24 +634,34 @@ class HandGestureEngine {
   classify(lm) {
     const w = lm[0];
     const palmSize = Math.max(0.04, this.d2(w, lm[9]));
+    const pinchRatio = this.d2(lm[4], lm[8]) / palmSize;
     const ext = (t, p) => this.d2(lm[t], w) > this.d2(lm[p], w) * 1.12;
     const curl = (t, p) => this.d2(lm[t], w) < this.d2(lm[p], w) * 1.06;
     const iE = ext(8, 6), mE = ext(12, 10), rE = ext(16, 14), pE = ext(20, 18);
     const tE = this.d2(lm[4], lm[17]) > this.d2(lm[3], lm[17]) * 1.05 && this.d2(lm[4], lm[5]) > palmSize * 0.42;
 
-    if (this.d2(lm[4], lm[8]) < palmSize * 0.44) {
-      return { g: 'PINCH', cx: (lm[4].x + lm[8].x) * 0.5, cy: (lm[4].y + lm[8].y) * 0.5, palmSize };
+    const base = {
+      ix: lm[8].x, iy: lm[8].y,
+      px: lm[9].x, py: lm[9].y,
+      palmSize, pinchRatio
+    };
+
+    if (pinchRatio < 0.44) {
+      return { ...base, g: 'PINCH', cx: (lm[4].x + lm[8].x) * 0.5, cy: (lm[4].y + lm[8].y) * 0.5 };
     }
     if (iE && mE && rE && pE && tE) {
-      return { g: 'PALM', cx: lm[9].x, cy: lm[9].y, palmSize };
+      return { ...base, g: 'PALM', cx: lm[9].x, cy: lm[9].y };
     }
     if (iE && mE && curl(16, 14) && curl(20, 18)) {
-      return { g: 'PEACE', cx: (lm[8].x + lm[12].x) * 0.5, cy: (lm[8].y + lm[12].y) * 0.5, palmSize };
+      return { ...base, g: 'PEACE', cx: (lm[8].x + lm[12].x) * 0.5, cy: (lm[8].y + lm[12].y) * 0.5 };
     }
     if (curl(8, 6) && curl(12, 10) && curl(16, 14) && curl(20, 18)) {
-      return { g: 'FIST', cx: lm[9].x, cy: lm[9].y, palmSize };
+      return { ...base, g: 'FIST', cx: lm[9].x, cy: lm[9].y };
     }
-    return { g: 'NONE', cx: lm[9].x, cy: lm[9].y, palmSize };
+    if (iE && curl(12, 10) && curl(16, 14)) {
+      return { ...base, g: 'POINT', cx: lm[8].x, cy: lm[8].y };
+    }
+    return { ...base, g: 'NONE', cx: lm[9].x, cy: lm[9].y };
   }
 
   checkAirSwipe(rx, now) {
@@ -523,7 +684,6 @@ class HandGestureEngine {
   run(video, now) {
     if (!this.lm || !video || video.readyState < 2 || !isHost()) return;
 
-    // Smart Nap Mode (3 FPS after 2s no hand) & Thermal Governor
     const napping = (now - STATE.lastHandSeenTs) > 2000;
     const throttled = STATE.liveFps < 24;
     const interval = napping ? 330 : (throttled ? 85 : 44);
@@ -538,7 +698,7 @@ class HandGestureEngine {
     const hands = res?.landmarks || [];
     STATE.lastHandLandmarks = hands;
 
-    // Update Phase 1 Hand Occlusion spheres
+    // Phase 1 Hand Occlusion spheres
     if (STATE.handOcclOn && hands.length) {
       handOcclGroup.visible = true;
       const lm0 = hands[0], mir = STATE.facing === 'user';
@@ -555,17 +715,21 @@ class HandGestureEngine {
 
     if (!hands.length) {
       this.cand = 'NONE'; this.engaged = 'IDLE'; this.startObj = null;
-      this.pinchDown = false; this.panelDragging = false; this.panelResizing = false;
+      this.pinchLatched = false; this.panelDragging = false; this.panelResizing = false;
       this.palmStartTs = 0; this.swipeTrail = [];
       STATE.poseSoftLocked = false;
+      SpatialOS.hideFingerCursor();
       highlightGestureCard(null);
       setGestHUD('SHOW HAND TO CAMERA', 0, false);
       return;
     }
     STATE.lastHandSeenTs = now;
 
-    let det = 'NONE', rx = 0.5, ry = 0.5, rd = 0, palmSize = 0.12;
+    const mir = STATE.facing === 'user';
     const h0 = this.classify(hands[0]);
+    let det = h0.g, rx = h0.cx, ry = h0.cy, rd = 0, palmSize = h0.palmSize;
+    let tipX = h0.ix, tipY = h0.iy, palmX = h0.px, palmY = h0.py, pinchRatio = h0.pinchRatio;
+
     if (hands.length >= 2) {
       const h1 = this.classify(hands[1]);
       if (h0.g === 'PINCH' && h1.g === 'PINCH') {
@@ -577,26 +741,25 @@ class HandGestureEngine {
       } else {
         const p = h0.g !== 'NONE' ? h0 : h1;
         det = p.g; rx = p.cx; ry = p.cy; palmSize = p.palmSize;
+        tipX = p.ix; tipY = p.iy; palmX = p.px; palmY = p.py; pinchRatio = p.pinchRatio;
       }
-    } else {
-      det = h0.g; rx = h0.cx; ry = h0.cy; palmSize = h0.palmSize;
     }
-    if (STATE.facing === 'user') rx = 1 - rx;
+    if (mir) { rx = 1 - rx; tipX = 1 - tipX; palmX = 1 - palmX; }
 
     /* =======================================================================
-       ROUTE A: AR PANELS OPEN -> ALL 5 SMOOTH AR PANEL HAND GESTURES
+       ROUTE A: AR PANELS OPEN -> INDEX-FINGER LASER CURSOR + ALL 5 GESTURES
        ======================================================================= */
     if (STATE.arScreenOn) {
       // 1. Two-Hand Pinch Resize
       if (det === 'TWO_HAND_PINCH') {
         this.panelDragging = false; this.palmStartTs = 0;
+        SpatialOS.hideFingerCursor();
         if (!this.panelResizing) {
           this.panelResizing = true;
           this.panelResizeStartDist = Math.max(0.06, rd);
           this.panelResizeStartScale = SpatialOS.getPanelScale();
         } else {
-          const nextSc = this.panelResizeStartScale * (rd / this.panelResizeStartDist);
-          SpatialOS.setPanelScale(nextSc);
+          SpatialOS.setPanelScale(this.panelResizeStartScale * (rd / this.panelResizeStartDist));
         }
         highlightGestureCard('PANEL_RESIZE');
         setGestHUD(`PANEL RESIZE: ${SpatialOS.getPanelScale().toFixed(2)}x`, 0, false);
@@ -604,37 +767,12 @@ class HandGestureEngine {
       }
       this.panelResizing = false;
 
-      // 2. Magnetic Gaze + Pinch Click OR Titlebar Pinch-Hold Drag
-      if (det === 'PINCH') {
-        this.palmStartTs = 0; this.swipeTrail = [];
-        if (!this.pinchDown) {
-          this.pinchDown = true;
-          this.pinchStartTs = now;
-          if (SpatialOS.isHoveringTitlebar() || !SpatialOS.hasHoverButton()) {
-            this.panelDragging = true;
-            this.panelDragStartHand = { x: rx, y: ry };
-            this.panelDragStartPos = SpatialOS.getPanelPos();
-          } else if (STATE.gazePinchOn && SpatialOS.clickGazeTarget()) {
-            highlightGestureCard('PANEL_CLICK');
-            setGestHUD('GAZE + PINCH CLICK!', 0, false);
-            return;
-          }
-        } else if (this.panelDragging) {
-          const dx = (rx - this.panelDragStartHand.x) * 0.65;
-          const dy = -(ry - this.panelDragStartHand.y) * 0.48;
-          SpatialOS.setPanelXY(this.panelDragStartPos.x + dx, this.panelDragStartPos.y + dy);
-          highlightGestureCard('PANEL_DRAG');
-          setGestHUD('PINCH-DRAGGING AR PANEL', 0, false);
-          return;
-        }
-        return;
-      }
-      this.pinchDown = false;
-      this.panelDragging = false;
+      // 2. Open Palm -> Air Swipe Page OR Push/Pull Depth OR 0.85s Hold to Hide
+      if (det === 'PALM' && !this.panelDragging) {
+        this.pinchLatched = false;
+        SpatialOS.hideFingerCursor();
 
-      // 3. Air Swipe (Horizontal Flick to Switch Panel Pages)
-      if (det === 'PALM' || det === 'NONE') {
-        const dir = this.checkAirSwipe(rx, now);
+        const dir = this.checkAirSwipe(palmX, now);
         if (dir !== 0) {
           this.palmStartTs = 0;
           SpatialOS.nextPage(dir > 0 ? 1 : -1);
@@ -643,10 +781,7 @@ class HandGestureEngine {
           toast(`AR Panel: ${PAGE_TITLES[STATE.arPanelPage]}`, 'ok');
           return;
         }
-      }
 
-      // 4 & 5. Open Palm -> Push/Pull Z-Depth OR Steady 0.85s Hold to Dismiss Panels
-      if (det === 'PALM') {
         if (!this.palmStartTs) {
           this.palmStartTs = now;
           this.palmStartWidth = palmSize;
@@ -656,7 +791,6 @@ class HandGestureEngine {
         const sizeDelta = palmSize - this.palmStartWidth;
         if (Math.abs(sizeDelta) > 0.022) {
           this.palmDepthMoved = true;
-          // Bigger palm (hand closer) -> pulls panel closer; smaller palm -> pushes farther
           SpatialOS.setPanelDepth(this.palmStartDepth + sizeDelta * 2.2);
           highlightGestureCard('PANEL_DEPTH');
           setGestHUD(`PALM DEPTH: ${Math.abs(SpatialOS.getPanelDepth()).toFixed(2)} m`, 0, false);
@@ -677,17 +811,67 @@ class HandGestureEngine {
         }
         return;
       }
-
       this.palmStartTs = 0;
-      highlightGestureCard(null);
-      setGestHUD('AR PANEL READY — PINCH / SWIPE / PALM', 0, false);
+      this.swipeTrail = [];
+
+      // 3. Index-Finger Laser Cursor + Anti-Slip Pinch Click + Titlebar Pinch-Drag
+      if (STATE.gazePinchOn) {
+        // Hysteresis release: require fingers to open past 0.55 before next click
+        if (this.pinchLatched && pinchRatio > 0.55) {
+          this.pinchLatched = false;
+          this.panelDragging = false;
+        }
+
+        // Pre-pinch anti-slip freeze when fingers start closing (< 0.60) over a button
+        const prePinchFreeze = !this.panelDragging && pinchRatio < 0.60 && SpatialOS.hasHoverButton();
+        SpatialOS.setFingerCursor(tipX, tipY, { freeze: prePinchFreeze, dragging: this.panelDragging });
+
+        if (pinchRatio < 0.43) {
+          if (!this.pinchLatched) {
+            this.pinchLatched = true;
+            if (SpatialOS.isHoveringTitlebar()) {
+              this.panelDragging = true;
+              this.panelDragStartHand = { x: palmX, y: palmY };
+              this.panelDragStartPos = SpatialOS.getPanelPos();
+            } else {
+              const clicked = SpatialOS.clickCursorTarget();
+              if (clicked) {
+                highlightGestureCard('PANEL_CLICK');
+                setGestHUD(`PINCH CLICK: ${clicked}`, 0, false);
+              }
+            }
+          } else if (this.panelDragging) {
+            const dx = (palmX - this.panelDragStartHand.x) * 0.68;
+            const dy = -(palmY - this.panelDragStartHand.y) * 0.50;
+            SpatialOS.setPanelXY(this.panelDragStartPos.x + dx, this.panelDragStartPos.y + dy);
+            highlightGestureCard('PANEL_DRAG');
+            setGestHUD('PINCH-DRAGGING AR PANEL', 0, false);
+          }
+          return;
+        }
+
+        if (SpatialOS.hasHoverButton()) {
+          highlightGestureCard('PANEL_CLICK');
+          setGestHUD(`AIM: ${SpatialOS.getHoveredButtonLabel()} (Pinch or Hold)`, 0, false);
+        } else if (SpatialOS.isHoveringTitlebar()) {
+          highlightGestureCard('PANEL_DRAG');
+          setGestHUD('TITLEBAR — PINCH & HOLD TO MOVE', 0, false);
+        } else {
+          highlightGestureCard(null);
+          setGestHUD('POINT INDEX FINGER AT BUTTON', 0, false);
+        }
+        return;
+      }
+
+      SpatialOS.hideFingerCursor();
       return;
     }
 
     /* =======================================================================
        ROUTE B: AR PANELS CLOSED -> 3D OBJECT GESTURES + PALM-HOLD SUMMON
        ======================================================================= */
-    this.pinchDown = false; this.panelDragging = false; this.panelResizing = false;
+    this.pinchLatched = false; this.panelDragging = false; this.panelResizing = false;
+    SpatialOS.hideFingerCursor();
 
     if (det === 'PALM') {
       this.cand = 'PALM'; this.engaged = 'IDLE'; this.startObj = null;
@@ -717,7 +901,7 @@ class HandGestureEngine {
     const sel = getSelectedObj();
     if (!sel) return;
 
-    if (det === 'NONE') {
+    if (det === 'NONE' || det === 'POINT') {
       this.cand = 'NONE';
       if (this.engaged !== 'IDLE') { this.engaged = 'IDLE'; this.startObj = null; STATE.poseSoftLocked = false; }
       highlightGestureCard(null);
@@ -824,8 +1008,9 @@ export function drawOverlay2D() {
       ovCtx.stroke(); ovCtx.globalAlpha = 1;
       [0, 4, 8, 12, 16, 20].forEach((i) => {
         const [px, py] = mn(lm[i].x, lm[i].y);
-        ovCtx.beginPath(); ovCtx.arc(px, py, (i === 4 || i === 8) ? 5.5 : 4, 0, Math.PI * 2);
-        ovCtx.fillStyle = (i === 4 || i === 8) ? '#ffffff' : col; ovCtx.fill();
+        ovCtx.beginPath(); ovCtx.arc(px, py, (i === 8 && STATE.arScreenOn) ? 7 : (i === 4 || i === 8) ? 5.5 : 4, 0, Math.PI * 2);
+        ovCtx.fillStyle = (i === 8 && STATE.arScreenOn) ? '#34d399' : (i === 4 || i === 8) ? '#ffffff' : col;
+        ovCtx.fill();
         ovCtx.strokeStyle = '#060a14'; ovCtx.lineWidth = 1.5; ovCtx.stroke();
       });
     });
