@@ -58,6 +58,17 @@ selectionRing.rotation.x = -Math.PI / 2;
 selectionRing.position.y = 0.0012;
 anchorGroup.add(selectionRing);
 
+// Floating mini hint pill for 3D View Edit Obj / Hand Edit
+const editHintPill = document.createElement('div');
+editHintPill.id = 'sim-edit-hint';
+editHintPill.style.cssText = [
+  'display:none', 'pointer-events:none', 'padding:5px 12px', 'border-radius:999px',
+  'font-size:11px', 'font-weight:600', 'color:#cffafe',
+  'background:rgba(6,10,20,0.84)', 'border:1px solid rgba(34,211,238,0.45)',
+  'backdrop-filter:blur(8px)', 'text-align:center'
+].join(';');
+$('top-hud')?.appendChild(editHintPill);
+
 // Phase 1 Hand Occlusion Spheres
 export const handOcclGroup = new THREE.Group();
 handOcclGroup.visible = false;
@@ -369,15 +380,140 @@ export function syncSlidersFromSelected() {
 }
 
 /* =========================================================================
+   CAMERA-RELATIVE 3D ROTATION & BOARD SLIDE HELPERS (TOUCH + HAND AI)
+   ========================================================================= */
+const _tmpQ = new THREE.Quaternion();
+const _qYaw = new THREE.Quaternion();
+const _qPitch = new THREE.Quaternion();
+const _qRoll = new THREE.Quaternion();
+const _camRight = new THREE.Vector3();
+const _camUp = new THREE.Vector3();
+const _camFwd = new THREE.Vector3();
+const _tmpEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+
+export function bakeAutoSpinIfNeeded(sel) {
+  if (!sel || !sel.spin) return;
+  sel.spin = false;
+  const rt = objectRuntimes.get(sel.id);
+  if (rt && rt.spin) {
+    sel.ry = wrapDeg((sel.ry || 0) + (rt.spin * 180) / Math.PI);
+    rt.disp.ry = sel.ry;
+    rt.spin = 0;
+  }
+  syncSlidersFromSelected();
+}
+
+export function rotateObjectCameraRelative(sel, dYawRad, dPitchRad, dRollRad = 0) {
+  if (!sel) return;
+  bakeAutoSpinIfNeeded(sel);
+  camera.updateMatrixWorld();
+  _camRight.set(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
+  _camUp.set(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
+  _camFwd.set(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
+
+  _tmpEuler.set(
+    THREE.MathUtils.degToRad(sel.rx || 0),
+    THREE.MathUtils.degToRad(sel.ry || 0),
+    THREE.MathUtils.degToRad(sel.rz || 0),
+    'XYZ'
+  );
+  _tmpQ.setFromEuler(_tmpEuler);
+
+  if (Math.abs(dYawRad) > 1e-6) {
+    _qYaw.setFromAxisAngle(_camUp, dYawRad);
+    _tmpQ.premultiply(_qYaw);
+  }
+  if (Math.abs(dPitchRad) > 1e-6) {
+    _qPitch.setFromAxisAngle(_camRight, dPitchRad);
+    _tmpQ.premultiply(_qPitch);
+  }
+  if (Math.abs(dRollRad) > 1e-6) {
+    _qRoll.setFromAxisAngle(_camFwd, dRollRad);
+    _tmpQ.premultiply(_qRoll);
+  }
+  _tmpQ.normalize();
+  _tmpEuler.setFromQuaternion(_tmpQ, 'XYZ');
+  sel.rx = wrapDeg(THREE.MathUtils.radToDeg(_tmpEuler.x));
+  sel.ry = wrapDeg(THREE.MathUtils.radToDeg(_tmpEuler.y));
+  sel.rz = wrapDeg(THREE.MathUtils.radToDeg(_tmpEuler.z));
+}
+
+export function moveObjectCameraRelativeXZ(sel, dxPx, dyPx) {
+  if (!sel) return;
+  camera.updateMatrixWorld();
+  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+  right.y = 0;
+  if (right.lengthSq() < 1e-5) right.set(1, 0, 0);
+  right.normalize();
+
+  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  fwd.y = 0;
+  if (fwd.lengthSq() < 1e-5) fwd.set(0, 0, -1);
+  fwd.normalize();
+
+  const speed = 0.55;
+  sel.px = clamp(Math.round((sel.px || 0) + (right.x * dxPx - fwd.x * dyPx) * speed), -150, 150);
+  sel.pz = clamp(Math.round((sel.pz || 0) + (right.z * dxPx - fwd.z * dyPx) * speed), -120, 120);
+}
+
+/* =========================================================================
    CAMERA, 3D VIEW, AR VIEW & ZERO-BUTTON AR-PASSTHROUGH VR MODE
    ========================================================================= */
 let camStream = null;
-const vrState = { objDrag: false, lx: 0, ly: 0, lastTapTs: 0, lastTapX: 0, lastTapY: 0, hintTimer: null };
+const vrState = { lastTapTs: 0, lastTapX: 0, lastTapY: 0, hintTimer: null };
+
+export function applySimCameraPip(on) {
+  if (on && STATE.mode === 'sim') {
+    camVideo.style.position = 'fixed';
+    camVideo.style.top = '96px';
+    camVideo.style.right = '10px';
+    camVideo.style.left = 'auto';
+    camVideo.style.bottom = 'auto';
+    camVideo.style.width = '108px';
+    camVideo.style.height = '144px';
+    camVideo.style.borderRadius = '14px';
+    camVideo.style.border = '2px solid rgba(34, 211, 238, 0.72)';
+    camVideo.style.boxShadow = '0 10px 26px rgba(0, 0, 0, 0.55)';
+    camVideo.style.zIndex = '22';
+    camVideo.style.transform = STATE.facing === 'user' ? 'scaleX(-1)' : 'none';
+    camVideo.style.display = 'block';
+  } else {
+    camVideo.style.position = '';
+    camVideo.style.top = '';
+    camVideo.style.right = '';
+    camVideo.style.left = '';
+    camVideo.style.bottom = '';
+    camVideo.style.width = '';
+    camVideo.style.height = '';
+    camVideo.style.borderRadius = '';
+    camVideo.style.border = '';
+    camVideo.style.boxShadow = '';
+    camVideo.style.zIndex = '';
+    if (STATE.mode === 'sim') camVideo.style.display = 'none';
+  }
+}
 
 export function stopCameraStream() {
   if (camStream) { camStream.getTracks().forEach((t) => t.stop()); camStream = null; }
   camVideo.srcObject = null;
+  applySimCameraPip(false);
   camVideo.style.display = 'none';
+}
+
+export function updateEditHintPill() {
+  if (STATE.mode !== 'sim' || !isHost()) {
+    editHintPill.style.display = 'none';
+    return;
+  }
+  if (STATE.gesturesOn) {
+    editHintPill.textContent = '✋ 3D Hand Edit: Pinch Rotate • 2-Hand / Peace Scale • Fist Move • Palm Release';
+    editHintPill.style.display = 'block';
+  } else if (STATE.simDragMode === 'edit') {
+    editHintPill.textContent = '👆 Edit Obj: 1-Finger 3D Rotate • 2-Finger Pinch Scale, Twist & Slide';
+    editHintPill.style.display = 'block';
+  } else {
+    editHintPill.style.display = 'none';
+  }
 }
 
 export function updateModeButtons() {
@@ -388,6 +524,7 @@ export function updateModeButtons() {
   $('btn-sim-orbit')?.classList.toggle('active', STATE.simDragMode === 'orbit');
   $('btn-sim-edit')?.classList.toggle('active', STATE.simDragMode === 'edit');
   if ($('txt-engine')) $('txt-engine').textContent = STATE.mode === 'sim' ? '3D VIEW' : STATE.mode === 'vr' ? 'VR MODE' : (STATE.arLocked ? 'AR LOCKED' : 'AR SEARCH');
+  updateEditHintPill();
 }
 
 export function updateVisibilityGate() {
@@ -421,7 +558,7 @@ export function drawCoverStereoEye(ctx, vid, dx, dy, dw, dh, mirror) {
   ctx.restore();
 }
 
-async function ensureCameraRunning() {
+export async function ensureCameraRunning() {
   if (camStream && camVideo.readyState >= 2) return true;
   stopCameraStream();
   try {
@@ -447,6 +584,7 @@ export async function startARCam() {
   stereoVidCanvas.style.display = 'none';
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+  applySimCameraPip(false);
 
   const ok = await ensureCameraRunning();
   if (!ok) { switchToSim(); return; }
@@ -462,6 +600,7 @@ export async function startARCam() {
 
 export async function startVRMode() {
   if (!canUseVR()) { toast('VR Mode is available for Phone Viewers & Host', 'warn'); return; }
+  applySimCameraPip(false);
   const ok = await ensureCameraRunning();
   if (!ok) { switchToSim(); return; }
 
@@ -512,13 +651,19 @@ export function switchToSim() {
   $('vr-divider').style.display = 'none';
   $('top-hud').style.display = 'flex';
   $('bottom-drawer').style.display = 'flex';
-  stopCameraStream();
   stereoVidCanvas.style.display = 'none';
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
   ovCtx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
 
-  STATE.mode = 'sim'; STATE.poseSoftLocked = false; STATE.lastHandLandmarks = [];
+  STATE.mode = 'sim'; STATE.poseSoftLocked = false;
+  if (STATE.gesturesOn && isHost() && camStream) {
+    applySimCameraPip(true);
+  } else {
+    stopCameraStream();
+    STATE.lastHandLandmarks = [];
+  }
+
   controls.enabled = (STATE.simDragMode === 'orbit' || !isHost());
   camera.position.set(0, 0.32, 0.44); controls.target.set(0, 0.04, 0);
   anchorGroup.position.set(0, 0, 0); anchorGroup.quaternion.identity();
@@ -527,9 +672,15 @@ export function switchToSim() {
 
 export function setSimOrbit() { STATE.simDragMode = 'orbit'; controls.enabled = true; updateModeButtons(); }
 export function setSimEdit() { if (!isHost()) return; STATE.simDragMode = 'edit'; controls.enabled = false; updateModeButtons(); }
-export function flipCam() {
+export async function flipCam() {
   STATE.facing = STATE.facing === 'environment' ? 'user' : 'environment';
-  if (isARTrackingMode()) { stopCameraStream(); STATE.mode === 'vr' ? startVRMode() : startARCam(); }
+  if (isARTrackingMode()) {
+    stopCameraStream();
+    STATE.mode === 'vr' ? startVRMode() : startARCam();
+  } else if (STATE.mode === 'sim' && STATE.gesturesOn) {
+    stopCameraStream();
+    if (await ensureCameraRunning()) applySimCameraPip(true);
+  }
 }
 export function toggleOverlay() {
   STATE.overlayOn = !STATE.overlayOn;
@@ -549,27 +700,99 @@ window.addEventListener('pointerdown', (e) => {
 }, { passive: true });
 window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && STATE.mode === 'vr') exitVRModeToAR(); });
 
-// Host Direct 3D View Object Manipulation
+/* =========================================================================
+   MULTI-TOUCH 3D VIEW OBJECT EDITOR (1-FINGER TRACKBALL + 2-FINGER PINCH/TWIST/PAN)
+   ========================================================================= */
+const activePointers = new Map();
+let pinchStartDist = 0;
+let pinchStartScale = 1;
+let lastTwoAngle = 0;
+let lastTwoMid = { x: 0, y: 0 };
+
+function getTwoPointerMetrics() {
+  const pts = Array.from(activePointers.values());
+  const a = pts[0], b = pts[1];
+  return {
+    dist: Math.max(10, Math.hypot(b.x - a.x, b.y - a.y)),
+    ang: Math.atan2(b.y - a.y, b.x - a.x),
+    mx: (a.x + b.x) * 0.5,
+    my: (a.y + b.y) * 0.5
+  };
+}
+
 glCanvas.addEventListener('pointerdown', (e) => {
-  if (STATE.mode === 'sim' && STATE.simDragMode === 'edit' && isHost()) {
-    vrState.objDrag = true; vrState.lx = e.clientX; vrState.ly = e.clientY;
+  if (STATE.mode !== 'sim' || STATE.simDragMode !== 'edit' || !isHost()) return;
+  try { glCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  const sel = getSelectedObj();
+  if (activePointers.size === 2 && sel) {
+    const m = getTwoPointerMetrics();
+    pinchStartDist = m.dist;
+    pinchStartScale = sel.sc || 1.0;
+    lastTwoAngle = m.ang;
+    lastTwoMid = { x: m.mx, y: m.my };
   }
 });
-window.addEventListener('pointermove', (e) => {
-  if (!vrState.objDrag || STATE.mode !== 'sim' || STATE.simDragMode !== 'edit' || !isHost()) return;
-  const sel = getSelectedObj(); if (!sel) return;
-  const dx = e.clientX - vrState.lx, dy = e.clientY - vrState.ly;
-  vrState.lx = e.clientX; vrState.ly = e.clientY;
-  if (e.shiftKey || e.buttons === 2) {
-    sel.px = clamp(Math.round(sel.px + dx * 0.65), -150, 150);
-    sel.pz = clamp(Math.round(sel.pz + dy * 0.65), -120, 120);
-  } else {
-    sel.ry = wrapDeg(sel.ry + dx * 0.75);
-    sel.rx = wrapDeg(sel.rx + dy * 0.65);
+
+glCanvas.addEventListener('pointermove', (e) => {
+  if (!activePointers.has(e.pointerId)) return;
+  if (STATE.mode !== 'sim' || STATE.simDragMode !== 'edit' || !isHost()) {
+    activePointers.clear();
+    return;
   }
-  syncSlidersFromSelected(); hooks.syncRoomState();
+  const prev = activePointers.get(e.pointerId);
+  const dx = e.clientX - prev.x;
+  const dy = e.clientY - prev.y;
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  const sel = getSelectedObj();
+  if (!sel) return;
+
+  if (activePointers.size === 1) {
+    if (e.shiftKey || e.buttons === 2) {
+      moveObjectCameraRelativeXZ(sel, dx, dy);
+    } else {
+      // Smooth camera-relative 3D trackball rotation
+      rotateObjectCameraRelative(sel, dx * 0.011, dy * 0.011, 0);
+    }
+    syncSlidersFromSelected();
+    hooks.syncRoomState();
+  } else if (activePointers.size >= 2) {
+    const m = getTwoPointerMetrics();
+    // 1. Pinch Scale
+    if (pinchStartDist > 0) {
+      sel.sc = clamp(+(pinchStartScale * (m.dist / pinchStartDist)).toFixed(2), 0.3, 2.5);
+    }
+    // 2. Smooth 2-Finger Twist Roll
+    let dAng = m.ang - lastTwoAngle;
+    if (dAng > Math.PI) dAng -= Math.PI * 2;
+    if (dAng < -Math.PI) dAng += Math.PI * 2;
+    lastTwoAngle = m.ang;
+    if (Math.abs(dAng) > 0.004 && Math.abs(dAng) < 0.6) {
+      rotateObjectCameraRelative(sel, 0, 0, -dAng);
+    }
+    // 3. 2-Finger Drag Slide Across Board
+    const mdx = m.mx - lastTwoMid.x;
+    const mdy = m.my - lastTwoMid.y;
+    lastTwoMid = { x: m.mx, y: m.my };
+    if (Math.hypot(mdx, mdy) > 0.5) {
+      moveObjectCameraRelativeXZ(sel, mdx, mdy);
+    }
+    syncSlidersFromSelected();
+    hooks.syncRoomState();
+  }
 });
-window.addEventListener('pointerup', () => { vrState.objDrag = false; });
+
+function releaseEditPointer(e) {
+  if (!activePointers.has(e.pointerId)) return;
+  activePointers.delete(e.pointerId);
+  try { glCanvas.releasePointerCapture(e.pointerId); } catch (_) {}
+  if (activePointers.size < 2) pinchStartDist = 0;
+}
+glCanvas.addEventListener('pointerup', releaseEditPointer);
+glCanvas.addEventListener('pointercancel', releaseEditPointer);
+
 glCanvas.addEventListener('wheel', (e) => {
   if (STATE.mode === 'sim' && STATE.simDragMode === 'edit' && isHost()) {
     e.preventDefault();
