@@ -21,6 +21,8 @@ import {
   SpatialOS, updateGazeDotsUI, toggleARScreen,
   handEngine, updateHandAIUI, toggleGestures, drawOverlay2D
 } from './spatial_ai.js';
+import { DepthOcclusion } from './depth_occlusion.js';
+import { AIDepthEngine } from './ai_depth.js';
 
 /* =========================================================================
    1. PER-DEVICE ROOM IDENTITY, JOINED ROSTER & FIREBASE / LOCAL SYNC
@@ -302,7 +304,156 @@ hooks.syncRoomState = syncRoomState;
 hooks.sendParticipantHeartbeat = sendParticipantHeartbeat;
 
 /* =========================================================================
-   2. UI BINDINGS & STAGE 1 ACTION BRIDGE
+   2. DEPTH ANYTHING V2 AI + INFERNO VIEW UI (AUTO-INJECTED — NO HTML EDIT!)
+   ========================================================================= */
+const INFERNO_LABELS = { off: '🔥 Inferno: OFF', pip: '🔥 Inferno: PiP', split: '🔥 Inferno: Split', overlay: '🔥 Inferno: Overlay' };
+
+let btnTopDepth = null;
+let btnTopInferno = null;
+let badgeDepthStatus = null;
+let btnPanelDepth = null;
+
+function mountDepthUI() {
+  // 1. Add universal quick buttons to Top HUD (works for both Host & Viewers in AR/VR!)
+  const rightHud = $('btn-overlay')?.parentElement;
+  if (rightHud && !$('btn-ai-depth')) {
+    btnTopDepth = document.createElement('button');
+    btnTopDepth.id = 'btn-ai-depth';
+    btnTopDepth.className = 'btn sm';
+    btnTopDepth.textContent = '🧠 AI Depth';
+    btnTopDepth.title = 'Real-World Occlusion via Depth Anything V2';
+    btnTopDepth.addEventListener('click', toggleAIDepth);
+    rightHud.appendChild(btnTopDepth);
+
+    btnTopInferno = document.createElement('button');
+    btnTopInferno.id = 'btn-inferno-view';
+    btnTopInferno.className = 'btn sm hidden';
+    btnTopInferno.textContent = '🔥 Inferno: OFF';
+    btnTopInferno.title = 'Cycle Inferno Depth View (Off -> PiP -> Split -> Overlay)';
+    btnTopInferno.addEventListener('click', cycleInfernoView);
+    rightHud.appendChild(btnTopInferno);
+  }
+
+  // 2. Add full Depth Anything V2 Studio Card at top of Tab 5 (#pane-spatial)
+  const paneSpatial = $('pane-spatial');
+  if (paneSpatial && !$('card-ai-depth')) {
+    const card = document.createElement('div');
+    card.id = 'card-ai-depth';
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="card-t">
+        <span>🧠 Depth Anything V2 AI Occlusion (Single Camera)</span>
+        <span id="badge-ai-depth" class="badge">Off</span>
+      </div>
+      <div class="row">
+        <button id="btn-panel-aidepth" class="btn primary sm" style="flex:1;">Enable AI Depth (~27MB)</button>
+        <button id="btn-depth-recal" class="btn sm">🎯 Recalibrate</button>
+      </div>
+      <div class="row">
+        <span class="muted" style="min-width:74px;">🔥 Inferno:</span>
+        <button class="btn sm inf-mode active" data-inf="off">Off</button>
+        <button class="btn sm inf-mode" data-inf="pip">PiP</button>
+        <button class="btn sm inf-mode" data-inf="split">Split</button>
+        <button class="btn sm inf-mode" data-inf="overlay">Overlay</button>
+      </div>
+      <div class="grid-2">
+        <label class="sl-row">
+          <span>Bias</span>
+          <input id="sl-depth-bias" type="range" min="-4" max="8" step="0.5" value="2.2" />
+          <span id="val-depth-bias" class="sl-val">+2.2 cm</span>
+        </label>
+        <label class="sl-row">
+          <span>Scale</span>
+          <input id="sl-depth-scale" type="range" min="0.6" max="1.6" step="0.05" value="1.0" />
+          <span id="val-depth-scale" class="sl-val">1.00x</span>
+        </label>
+      </div>
+      <div class="muted">
+        Runs quantized <b>Depth Anything V2 Small</b> in a background Web Worker, auto-calibrated into meters by your ChArUco board. Works on Android, iPhone, Laptops &amp; <b>$5 VR Mode</b>!
+      </div>
+    `;
+    paneSpatial.insertBefore(card, paneSpatial.firstChild);
+
+    badgeDepthStatus = $('badge-ai-depth');
+    btnPanelDepth = $('btn-panel-aidepth');
+    bind('btn-panel-aidepth', 'click', toggleAIDepth);
+    bind('btn-depth-recal', 'click', () => AIDepthEngine.resetCalibration());
+
+    card.querySelectorAll('.inf-mode').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const mode = btn.dataset.inf || 'off';
+        if (mode !== 'off' && !AIDepthEngine.isEnabled()) {
+          await toggleAIDepth();
+          if (!AIDepthEngine.isEnabled()) return;
+        }
+        DepthOcclusion.setInfernoMode(mode);
+        updateDepthUI();
+      });
+    });
+
+    bind('sl-depth-bias', 'input', (e) => {
+      const v = parseFloat(e.target.value);
+      DepthOcclusion.setBiasCm(v);
+      if ($('val-depth-bias')) $('val-depth-bias').textContent = `${v >= 0 ? '+' : ''}${v.toFixed(1)} cm`;
+    });
+
+    bind('sl-depth-scale', 'input', (e) => {
+      const v = parseFloat(e.target.value);
+      AIDepthEngine.setManualScale(v);
+      if ($('val-depth-scale')) $('val-depth-scale').textContent = `${v.toFixed(2)}x`;
+    });
+  }
+
+  AIDepthEngine.setStatusListener((st) => {
+    if (badgeDepthStatus) {
+      badgeDepthStatus.textContent = st.text;
+      badgeDepthStatus.className = st.badgeClass;
+    }
+    if (btnTopDepth) {
+      btnTopDepth.textContent = st.loading ? `🧠 ${st.text}` : (st.enabled ? '🧠 AI Depth: ON' : '🧠 AI Depth');
+      btnTopDepth.classList.toggle('active', st.enabled || st.loading);
+    }
+    if (btnPanelDepth) {
+      btnPanelDepth.textContent = st.loading ? st.text : (st.enabled ? 'Disable AI Depth' : 'Enable AI Depth (~27MB)');
+    }
+    updateDepthUI();
+  });
+}
+
+function updateDepthUI() {
+  const on = AIDepthEngine.isEnabled();
+  const inf = DepthOcclusion.getInfernoMode();
+  if (btnTopInferno) {
+    btnTopInferno.classList.toggle('hidden', !on || STATE.mode !== 'ar');
+    btnTopInferno.textContent = INFERNO_LABELS[inf] || '🔥 Inferno';
+    btnTopInferno.classList.toggle('active', inf !== 'off');
+  }
+  document.querySelectorAll('.inf-mode').forEach((b) => {
+    b.classList.toggle('active', b.dataset.inf === inf);
+  });
+}
+
+async function toggleAIDepth() {
+  if (AIDepthEngine.isLoading()) return;
+  if (!AIDepthEngine.isEnabled() && !isARTrackingMode()) {
+    await startARCam();
+    if (!isARTrackingMode()) return;
+  }
+  await AIDepthEngine.toggle();
+  updateDepthUI();
+}
+
+function cycleInfernoView() {
+  if (!AIDepthEngine.isEnabled()) return;
+  const next = DepthOcclusion.cycleInfernoMode();
+  updateDepthUI();
+  toast(INFERNO_LABELS[next] || 'Inferno updated', 'ok');
+}
+
+hooks.updateDepthUI = updateDepthUI;
+
+/* =========================================================================
+   3. UI BINDINGS & STAGE 1 ACTION BRIDGE
    ========================================================================= */
 Object.assign(window.AR_ACTIONS, {
   createHostRoom, joinViewerRoom, switchToSim, startARCam, startVRMode,
@@ -453,7 +604,7 @@ bind('btn-gaze-dwell', 'click', () => {
 });
 
 /* =========================================================================
-   3. ERROR-ISOLATED REAL-TIME RENDER & TRACKING LOOP
+   4. ERROR-ISOLATED REAL-TIME RENDER, TRACKING & AI DEPTH LOOP
    ========================================================================= */
 const lerpDeg = (cur, tgt, k) => cur + (((tgt - cur + 540) % 360) - 180) * k;
 let frameIdx = 0, lastT = performance.now(), fpsN = 0, fpsLast = performance.now();
@@ -472,7 +623,7 @@ function animate(now) {
     if ($('badge-diag')) $('badge-diag').textContent = `Markers: ${STATE.markerCount}`;
   }
 
-  // 1. Camera / AR Tracking / Hand AI (Now runs in BOTH 3D View & AR View!)
+  // 1. Camera / AR Tracking / Hand AI / Depth Anything V2 Worker
   if (STATE.mode === 'sim') {
     controls.update();
     STATE.currentAzimuthDeg = (((Math.atan2(camera.position.x, camera.position.z) * 180) / Math.PI) + 360) % 360;
@@ -513,8 +664,14 @@ function animate(now) {
       anchorGroup.quaternion.copy(STATE.smoothQuat);
     }
 
+    // Background Depth Anything V2 inference + ChArUco Metric Disparity Auto-Calibration
+    try {
+      AIDepthEngine.tick(camVideo, anchorGroup, camera, now);
+    } catch (_) {}
+
     if (STATE.mode === 'ar') {
       try { drawOverlay2D(); } catch (_) {}
+      try { DepthOcclusion.renderInfernoOverlay(camVideo); } catch (_) {}
     } else if (STATE.mode === 'vr' && camVideo.readyState >= 2) {
       const sw = window.innerWidth, sh = window.innerHeight, hw = Math.floor(sw * 0.5);
       if (stereoVidCanvas.width !== sw || stereoVidCanvas.height !== sh) {
@@ -531,7 +688,7 @@ function animate(now) {
   if (STATE.scanActive && isHost() && (STATE.mode === 'sim' || STATE.arLocked)) captureScanSector();
   if (frameIdx % 6 === 0 && $('pane-scan')?.classList.contains('active')) renderRadarSVG();
 
-  // 3. Animate Anchored 3D Objects (With Shortest-Angle Interpolation)
+  // 3. Animate Anchored 3D Objects (Shortest-Angle Interpolation)
   let selRt = null;
   for (const o of STATE.objects) {
     const rt = objectRuntimes.get(o.id); if (!rt) continue;
@@ -565,7 +722,7 @@ function animate(now) {
     SpatialOS.updateSmooth(dt);
   } catch (_) {}
 
-  // 5. Render Mono or Side-by-Side AR-Passthrough Stereo VR
+  // 5. Render Mono or Side-by-Side AR-Passthrough Stereo VR (With Shared Z-Buffer Occlusion)
   try {
     if (STATE.mode === 'vr') {
       const sw = window.innerWidth, sh = window.innerHeight, hw = Math.floor(sw * 0.5);
@@ -573,24 +730,31 @@ function animate(now) {
       stereoCam.aspect = 0.5;
       stereoCam.update(camera);
       renderer.setScissorTest(true);
+
       renderer.setViewport(0, 0, hw, sh); renderer.setScissor(0, 0, hw, sh);
+      DepthOcclusion.syncForViewport(hw, sh, camVideo, camera);
       renderer.render(scene, stereoCam.cameraL);
+
       renderer.setViewport(hw, 0, sw - hw, sh); renderer.setScissor(hw, 0, sw - hw, sh);
+      DepthOcclusion.syncForViewport(sw - hw, sh, camVideo, camera);
       renderer.render(scene, stereoCam.cameraR);
+
       renderer.setScissorTest(false);
     } else {
+      DepthOcclusion.syncForViewport(window.innerWidth, window.innerHeight, camVideo, camera);
       renderer.render(scene, camera);
     }
   } catch (_) {}
 }
 
 /* =========================================================================
-   4. SAFE BOOTSTRAP
+   5. SAFE BOOTSTRAP
    ========================================================================= */
 function bootApp() {
   try {
     if ($('inp-lobby-name')) $('inp-lobby-name').value = STATE.deviceName;
     if ($('lobby-dev-id-tag')) $('lobby-dev-id-tag').textContent = `ID: ${STATE.deviceId.slice(-6).toUpperCase()}`;
+    mountDepthUI();
     onResize();
     applyBoardConfig(STATE.boardConfig, { broadcast: false });
     addSceneObject({ name: 'Gyro-Core', kind: 'preset', modelId: 'gyro', color: '#22d3ee' }, true);
@@ -598,6 +762,7 @@ function bootApp() {
     updateVisibilityGate();
     updateModeButtons();
     updateHandAIUI();
+    updateDepthUI();
     const r = new URLSearchParams(window.location.search).get('room');
     if (r && $('inp-lobby-code')) {
       $('inp-lobby-code').value = r.trim().toUpperCase();
