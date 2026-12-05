@@ -478,7 +478,20 @@
       if (peerPill) peerPill.addEventListener('click', () => window.selectDrawerTab('sync'));
     })();
   </script>
-  <!-- STAGE 2: MODULAR ES ENGINE ENTRY (MATCHES "Js/" FOLDER) -->
+    <!-- FIREBASE CLOUD SYNC CONFIG (MULTI-PHONE WI-FI / 5G ROOMS) -->
+  <script>
+    window.__app_id = 'charuco-syncar-pro';
+    window.__firebase_config = {
+      apiKey: "AIzaSyBQWmlxFla1ysTFOfHJleYuuSGnnto2YVc",
+      authDomain: "charuco-syncar-pro.firebaseapp.com",
+      projectId: "charuco-syncar-pro",
+      storageBucket: "charuco-syncar-pro.firebasestorage.app",
+      messagingSenderId: "855126792017",
+      appId: "1:855126792017:web:e36142bf837466a17b6570",
+      measurementId: "G-4H69FQYJ1B"
+    };
+  </script>
+<!-- STAGE 2: MODULAR ES ENGINE ENTRY (MATCHES "Js/" FOLDER) -->
   <script type="module">
     (async () => {
       const files = ['./Js/state.js', './Js/charuco.js', './Js/scene3d.js', './Js/spatial_ai.js', './Js/sync_main.js'];
