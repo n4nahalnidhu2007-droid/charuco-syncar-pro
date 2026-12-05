@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
@@ -17,6 +18,13 @@ export const stereoVidCanvas = $('stereo-video-canvas');
 export const stereoVidCtx = stereoVidCanvas.getContext('2d');
 export const camVideo = $('ar-video');
 
+function setBtnLbl(el, text) {
+  if (!el) return;
+  const lbl = el.querySelector('.lbl');
+  if (lbl) lbl.textContent = text;
+  else el.textContent = text;
+}
+
 // Ensure iOS Safari inline video playback attributes are always set
 if (camVideo) {
   camVideo.setAttribute('playsinline', '');
@@ -32,11 +40,24 @@ export function isIOSDevice() {
 export const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 export const scene = new THREE.Scene();
 export const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.01, 25);
 camera.position.set(0, 0.32, 0.44);
 scene.add(camera);
+
+// Procedural Studio PBR Environment Reflections (zero external HDRI downloads)
+try {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environment = envTex;
+  if ('environmentIntensity' in scene) scene.environmentIntensity = 0.72;
+  pmrem.dispose();
+} catch (_) {}
 
 // Initialize universal WebGL2 real-world depth occlusion pre-pass (shared by AI Depth & WebXR)
 DepthOcclusion.init(scene);
@@ -49,16 +70,42 @@ controls.enableDamping = true;
 controls.dampingFactor = 0.08;
 controls.target.set(0, 0.04, 0);
 
-scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x0f172a, 1.1));
-const keyLight = new THREE.DirectionalLight(0xffffff, 1.2);
-keyLight.position.set(1.5, 2.5, 1.8);
-scene.add(keyLight);
-const rimLight = new THREE.DirectionalLight(0x22d3ee, 0.55);
-rimLight.position.set(-1.5, 1.2, -1.5);
+// Soft Ambient Fill + Rim Light
+scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x0f172a, 0.92));
+const rimLight = new THREE.DirectionalLight(0x22d3ee, 0.48);
+rimLight.position.set(-1.4, 1.1, -1.4);
 scene.add(rimLight);
 
 export const anchorGroup = new THREE.Group();
 scene.add(anchorGroup);
+
+// Board-Anchored Shadow-Casting Key Light (travels with ChArUco & ARCore world space so shadows never clip)
+const shadowKeyLight = new THREE.DirectionalLight(0xffffff, 1.32);
+shadowKeyLight.position.set(0.28, 0.68, 0.32);
+shadowKeyLight.castShadow = true;
+shadowKeyLight.shadow.mapSize.width = 1024;
+shadowKeyLight.shadow.mapSize.height = 1024;
+shadowKeyLight.shadow.camera.near = 0.08;
+shadowKeyLight.shadow.camera.far = 1.85;
+shadowKeyLight.shadow.bias = -0.00045;
+shadowKeyLight.shadow.normalBias = 0.004;
+shadowKeyLight.shadow.radius = 3.2;
+const shadowTarget = new THREE.Object3D();
+shadowTarget.position.set(0, 0, 0);
+anchorGroup.add(shadowTarget);
+shadowKeyLight.target = shadowTarget;
+anchorGroup.add(shadowKeyLight);
+
+// Invisible AR Ground Contact Shadow Catcher (casts soft shadows onto real tables in AR / VR / Spatial XR)
+const arShadowMat = new THREE.ShadowMaterial({ opacity: 0.36, depthWrite: false });
+const arShadowCatcher = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.95), arShadowMat);
+arShadowCatcher.rotation.x = -Math.PI / 2;
+arShadowCatcher.position.y = 0.0004;
+arShadowCatcher.receiveShadow = true;
+arShadowCatcher.renderOrder = -2;
+arShadowCatcher.visible = false;
+anchorGroup.add(arShadowCatcher);
+
 export const simBoardGroup = new THREE.Group();
 anchorGroup.add(simBoardGroup);
 export const alignmentGroup = new THREE.Group();
@@ -107,11 +154,32 @@ export function dispose3D(grp) {
   });
 }
 
+function enableShadowsOnGroup(root) {
+  if (!root) return;
+  root.traverse((ch) => {
+    if (ch.isMesh) {
+      ch.castShadow = true;
+      ch.receiveShadow = true;
+    }
+  });
+}
+
 export function rebuildBoardVisuals() {
   while (simBoardGroup.children.length) dispose3D(simBoardGroup.children.pop());
   while (alignmentGroup.children.length) dispose3D(alignmentGroup.children.pop());
   const { widthM: W, heightM: H } = STATE.boardConfig;
   const hw = W * 0.5, hh = H * 0.5;
+
+  // Keep AR contact shadow catcher & orthographic shadow frustum tightly sized to active board
+  const shadowSpan = clamp(Math.max(W, H) * 0.85, 0.30, 0.75);
+  shadowKeyLight.shadow.camera.left = -shadowSpan;
+  shadowKeyLight.shadow.camera.right = shadowSpan;
+  shadowKeyLight.shadow.camera.top = shadowSpan;
+  shadowKeyLight.shadow.camera.bottom = -shadowSpan;
+  shadowKeyLight.shadow.camera.updateProjectionMatrix();
+
+  const catcherScale = clamp(Math.max(W, H) * 2.5, 0.9, 2.2);
+  arShadowCatcher.scale.set(catcherScale, catcherScale, 1);
 
   alignmentGroup.add(new THREE.Line(
     new THREE.BufferGeometry().setFromPoints([
@@ -126,10 +194,16 @@ export function rebuildBoardVisuals() {
 
   const tex = new THREE.CanvasTexture(masterBoardCanvas);
   tex.anisotropy = 8; tex.colorSpace = THREE.SRGBColorSpace;
-  const plane = new THREE.Mesh(new THREE.PlaneGeometry(W, H), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.78 }));
-  plane.rotation.x = -Math.PI / 2; simBoardGroup.add(plane);
-  const back = new THREE.Mesh(new THREE.BoxGeometry(W + 0.008, 0.005, H + 0.008), new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 }));
-  back.position.y = -0.003; simBoardGroup.add(back);
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(W, H), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.82, metalness: 0.02 }));
+  plane.rotation.x = -Math.PI / 2;
+  plane.receiveShadow = true;
+  simBoardGroup.add(plane);
+
+  const back = new THREE.Mesh(new THREE.BoxGeometry(W + 0.008, 0.005, H + 0.008), new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, metalness: 0.2 }));
+  back.position.y = -0.003;
+  back.receiveShadow = true;
+  simBoardGroup.add(back);
+
   const grid = new THREE.GridHelper(Math.max(1.2, Math.max(W, H) * 2.5), 24, 0x1e3a5f, 0x0f172a);
   grid.position.y = -0.006; simBoardGroup.add(grid);
   updateVisibilityGate();
@@ -168,14 +242,16 @@ export function parseText3D(raw) {
 
 function buildPresetOrTextMesh(o) {
   const acc = new THREE.Color(o.color || '#22d3ee'), wf = Boolean(o.wf);
-  const metal = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.25, metalness: 0.85, wireframe: wf });
-  const dark  = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.42, metalness: 0.65, wireframe: wf });
-  const am    = new THREE.MeshStandardMaterial({ color: acc, emissive: acc, emissiveIntensity: 0.32, roughness: 0.22, metalness: 0.45, wireframe: wf });
-  const glow  = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: acc, emissiveIntensity: 0.9, roughness: 0.1, wireframe: wf });
-  const glass = new THREE.MeshStandardMaterial({ color: acc, transparent: true, opacity: 0.34, roughness: 0.08, wireframe: wf });
+  const metal = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.18, metalness: 0.92, envMapIntensity: 1.35, wireframe: wf });
+  const dark  = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.36, metalness: 0.72, envMapIntensity: 1.1, wireframe: wf });
+  const am    = new THREE.MeshStandardMaterial({ color: acc, emissive: acc, emissiveIntensity: 0.24, roughness: 0.20, metalness: 0.58, envMapIntensity: 1.25, wireframe: wf });
+  const glow  = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: acc, emissiveIntensity: 0.85, roughness: 0.12, wireframe: wf });
+  const glass = new THREE.MeshStandardMaterial({ color: acc, transparent: true, opacity: 0.36, roughness: 0.05, metalness: 0.15, envMapIntensity: 1.5, wireframe: wf });
   const root = new THREE.Group(), anim = [], exp = [];
   const add = (geo, mat, x, y, z, ev = [0, 0.02, 0]) => {
     const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z);
+    m.castShadow = true;
+    m.receiveShadow = true;
     m.userData.rest = m.position.clone(); m.userData.exp = new THREE.Vector3(...ev);
     exp.push(m); root.add(m); return m;
   };
@@ -183,8 +259,8 @@ function buildPresetOrTextMesh(o) {
   if (o.kind === 'text3d') {
     const sp = o.spec || { shape: 'cube', mat: 'matte' };
     const mainM = sp.mat === 'glass' ? glass : sp.mat === 'glow' ? glow : sp.mat === 'metal'
-      ? new THREE.MeshStandardMaterial({ color: acc, roughness: 0.2, metalness: 0.9, wireframe: wf })
-      : new THREE.MeshStandardMaterial({ color: acc, roughness: 0.45, metalness: 0.18, wireframe: wf });
+      ? new THREE.MeshStandardMaterial({ color: acc, roughness: 0.16, metalness: 0.94, envMapIntensity: 1.4, wireframe: wf })
+      : new THREE.MeshStandardMaterial({ color: acc, roughness: 0.42, metalness: 0.20, envMapIntensity: 1.0, wireframe: wf });
     const s = sp.shape;
     if (s === 'sphere') add(new THREE.SphereGeometry(0.032, 24, 18), mainM, 0, 0.032, 0);
     else if (s === 'cube') add(new THREE.BoxGeometry(0.052, 0.052, 0.052), mainM, 0, 0.026, 0);
@@ -215,6 +291,7 @@ function buildPresetOrTextMesh(o) {
       add(new THREE.SphereGeometry(0.016, 18, 14), mainM, 0, 0.054, 0, [0, 0.024, 0]);
       add(new THREE.SphereGeometry(0.011, 16, 12), mainM, 0, 0.076, 0, [0, 0.048, 0]);
     }
+    enableShadowsOnGroup(root);
     return { root, anim, exp };
   }
 
@@ -253,6 +330,7 @@ function buildPresetOrTextMesh(o) {
     const r2 = add(new THREE.TorusGeometry(0.029, 0.0028, 12, 32), am, 0, 0.068, 0, [-0.026, 0.018, 0]); r2.rotation.x = Math.PI / 2; anim.push({ m: r2, sx: -0.65, sy: 1.35, sz: 0.35 });
     const c = add(new THREE.IcosahedronGeometry(0.012, 0), glow, 0, 0.068, 0, [0, 0.056, 0]); anim.push({ m: c, sx: -1, sy: 1.8, sz: 0 });
   }
+  enableShadowsOnGroup(root);
   return { root, anim, exp };
 }
 
@@ -278,11 +356,11 @@ async function loadCustomMesh(o) {
   if (ext === 'glb' || ext === 'gltf') raw = await new Promise((res, rej) => gltfLoader.parse(buf, '', (g) => res(g.scene || g.scenes[0]), rej));
   else if (ext === 'obj') {
     raw = objLoader.parse(new TextDecoder().decode(buf));
-    const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(o.color), roughness: 0.4, metalness: 0.25, wireframe: o.wf });
+    const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(o.color), roughness: 0.36, metalness: 0.32, envMapIntensity: 1.2, wireframe: o.wf });
     raw.traverse((ch) => { if (ch.isMesh) ch.material = mat; });
   } else if (ext === 'stl') {
     const g = stlLoader.parse(buf); g.computeVertexNormals();
-    raw = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: new THREE.Color(o.color), roughness: 0.35, metalness: 0.4, wireframe: o.wf }));
+    raw = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: new THREE.Color(o.color), roughness: 0.32, metalness: 0.45, envMapIntensity: 1.2, wireframe: o.wf }));
   }
   const wrap = new THREE.Group(); wrap.add(raw); wrap.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(raw), sz = new THREE.Vector3(), ct = new THREE.Vector3();
@@ -290,6 +368,7 @@ async function loadCustomMesh(o) {
   const sc = 0.065 / Math.max(sz.x, sz.y, sz.z, 1e-5);
   raw.scale.multiplyScalar(sc);
   raw.position.set(-ct.x * sc, -box.min.y * sc, -ct.z * sc);
+  enableShadowsOnGroup(wrap);
   return { root: wrap, anim: [], exp: [] };
 }
 
@@ -354,7 +433,7 @@ export function renderObjList() {
     <div class="obj-item ${o.id === STATE.selectedId ? 'sel' : ''}" data-sel="${o.id}">
       <span class="obj-name"><span class="dot" style="color:${o.color}"></span><b>${escapeHtml(o.name)}</b></span>
       <div class="row">
-        <button class="btn sm" data-act="vis" data-id="${o.id}">${o.vis === false ? '🙈' : '👁️'}</button>
+        <button class="btn sm" data-act="vis" data-id="${o.id}">${o.vis === false ? 'Hidden' : 'Visible'}</button>
         <button class="btn sm danger" data-act="del" data-id="${o.id}">✕</button>
       </div>
     </div>`).join('');
@@ -415,14 +494,12 @@ export async function launchAppleQuickLookUSDZ() {
   quickLookBusy = true;
   toast('Preparing Apple AR Quick Look (.usdz)…', 'info');
   try {
-    // Lazy-loaded ONLY when user taps button -> zero startup RAM or speed penalty!
     const { USDZExporter } = await import('three/addons/exporters/USDZExporter.js');
     const exporter = new USDZExporter();
 
     const exportGroup = new THREE.Group();
     for (const rt of visibleRts) {
       rt.pivot.updateMatrixWorld(true);
-      // Shallow-clone hierarchy (keeps live scene textures/buffers intact—do NOT dispose!)
       const clonePivot = rt.pivot.clone(true);
       exportGroup.add(clonePivot);
     }
@@ -437,7 +514,6 @@ export async function launchAppleQuickLookUSDZ() {
     const blob = new Blob([usdzBytes], { type: 'model/vnd.usdz+zip' });
     const url = URL.createObjectURL(blob);
 
-    // Apple iOS Safari requires <a rel="ar"><img ...></a> to launch native ARKit Quick Look
     const a = document.createElement('a');
     a.setAttribute('rel', 'ar');
     a.setAttribute('href', url);
@@ -543,7 +619,6 @@ export function moveObjectCameraRelativeXZ(sel, dxPx, dyPx) {
 let camStream = null;
 const vrState = { lastTapTs: 0, lastTapX: 0, lastTapY: 0, hintTimer: null };
 
-// iOS / Universal Spatial XR state (ChArUco + 3-DoF Gyro Off-Board Persistence)
 let iosSpatialActive = false;
 let imuListenerAttached = false;
 let imuHasFullQuat = false;
@@ -597,7 +672,6 @@ export function applyIOSGyroHold() {
 }
 
 export async function startIOSSpatialXR() {
-  // IMPORTANT: Request iOS DeviceOrientation permission immediately inside user tap gesture!
   if (STATE.imuSupported) {
     try {
       if (typeof DeviceOrientationEvent?.requestPermission === 'function') {
@@ -606,9 +680,7 @@ export async function startIOSSpatialXR() {
       } else {
         attachIMUListener(true);
       }
-    } catch (_) {
-      // Motion denied — ChArUco + AI Depth still work cleanly!
-    }
+    } catch (_) {}
   }
 
   const ok = await startARCam();
@@ -622,8 +694,8 @@ export async function startIOSSpatialXR() {
   hooks.sendParticipantHeartbeat();
   toast(
     isIOSDevice()
-      ? '⚡ iOS Spatial XR Active! Point at ChArUco board to lock with Gyro hold.'
-      : '⚡ Spatial XR Active! Point at ChArUco board to lock with Gyro hold.',
+      ? 'iOS Spatial XR Active — point at ChArUco board to lock with Gyro hold.'
+      : 'Spatial XR Active — point at ChArUco board to lock with Gyro hold.',
     'ok'
   );
   return true;
@@ -683,10 +755,10 @@ export function updateEditHintPill() {
     return;
   }
   if (STATE.gesturesOn) {
-    editHintPill.textContent = '✋ 3D Hand Edit: Pinch Rotate • 2-Hand / Peace Scale • Fist Move • Palm Release';
+    editHintPill.textContent = '3D Hand Edit: Pinch Rotate • 2-Hand / Peace Scale • Fist Move • Palm Release';
     editHintPill.style.display = 'block';
   } else if (STATE.simDragMode === 'edit') {
-    editHintPill.textContent = '👆 Edit Obj: 1-Finger 3D Rotate • 2-Finger Pinch Scale, Twist & Slide';
+    editHintPill.textContent = 'Edit Mode: 1-Finger 3D Rotate • 2-Finger Pinch Scale, Twist & Slide';
     editHintPill.style.display = 'block';
   } else {
     editHintPill.style.display = 'none';
@@ -700,6 +772,8 @@ export function updateModeButtons() {
   $('sim-drag-seg')?.classList.toggle('hidden', STATE.mode !== 'sim' || !isHost());
   $('btn-sim-orbit')?.classList.toggle('active', STATE.simDragMode === 'orbit');
   $('btn-sim-edit')?.classList.toggle('active', STATE.simDragMode === 'edit');
+  // Keep AR Contact Shadow Catcher active across AR View, VR Mode, iOS Spatial XR, AND ARCore XR!
+  arShadowCatcher.visible = STATE.mode !== 'sim';
   if ($('txt-engine')) {
     if (STATE.mode === 'sim') $('txt-engine').textContent = '3D VIEW';
     else if (STATE.mode === 'vr') $('txt-engine').textContent = 'VR MODE';
@@ -718,10 +792,12 @@ export function updateVisibilityGate() {
   if ($('badge-pose-lock')) $('badge-pose-lock').classList.toggle('hidden', !(STATE.mode === 'ar' && STATE.poseSoftLocked));
   if (STATE.mode === 'sim') {
     simBoardGroup.visible = true;
+    arShadowCatcher.visible = false;
     anchorGroup.visible = true;
     if (ban) ban.style.display = 'none';
   } else {
     simBoardGroup.visible = false;
+    arShadowCatcher.visible = true;
     const locked = STATE.arLocked || (STATE.poseSoftLocked && STATE.hasSmoothPose) || (iosSpatialActive && gyroHolding);
     anchorGroup.visible = locked;
     if (ban) ban.style.display = (STATE.mode === 'ar' && !locked && !iosSpatialActive) ? 'block' : 'none';
@@ -754,7 +830,6 @@ export async function ensureCameraRunning() {
         audio: false
       });
     } catch (_) {
-      // iOS Safari fallback if strict resolution constraints are rejected
       camStream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: STATE.facing } },
         audio: false
@@ -899,7 +974,11 @@ export async function flipCam() {
 }
 export function toggleOverlay() {
   STATE.overlayOn = !STATE.overlayOn;
-  if ($('btn-overlay')) { $('btn-overlay').textContent = `Overlay: ${STATE.overlayOn ? 'ON' : 'OFF'}`; $('btn-overlay').classList.toggle('active', STATE.overlayOn); }
+  const btn = $('btn-overlay');
+  if (btn) {
+    setBtnLbl(btn, `Overlay: ${STATE.overlayOn ? 'ON' : 'OFF'}`);
+    btn.classList.toggle('active', STATE.overlayOn);
+  }
   updateVisibilityGate();
   if (!STATE.overlayOn) ovCtx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
 }
@@ -1048,7 +1127,6 @@ function handleOrientation(e) {
   STATE.imuUpCam.set(gx, gy, -gz).normalize();
   STATE.imuHasReading = true;
 
-  // Full 3-DoF Camera Orientation Quaternion (powers iOS Spatial XR off-board gyro hold!)
   if (e.alpha !== null) {
     const a = (e.alpha * Math.PI) / 180;
     const orient = (ang * Math.PI) / 180;
@@ -1067,7 +1145,8 @@ function attachIMUListener(enableGravityFlag = false) {
   }
   if (enableGravityFlag) {
     STATE.gravityOn = true;
-    if ($('btn-gravity')) { $('btn-gravity').textContent = 'Gravity: ON'; $('btn-gravity').classList.add('active'); }
+    const btn = $('btn-gravity');
+    if (btn) { setBtnLbl(btn, 'Gravity: ON'); btn.classList.add('active'); }
     if ($('btn-panel-gravity')) $('btn-panel-gravity').textContent = 'Gravity Lock: ON';
   }
 }
@@ -1090,8 +1169,11 @@ export async function toggleGravity() {
       toast('IMU Gravity Z-Axis Lock ON', 'ok');
     } catch (_) { toast('Could not enable Gravity Lock', 'warn'); }
   }
-  const txt = `Gravity: ${STATE.gravityOn ? 'ON' : 'OFF'}`;
-  if ($('btn-gravity')) { $('btn-gravity').textContent = txt; $('btn-gravity').classList.toggle('active', STATE.gravityOn); }
+  const btn = $('btn-gravity');
+  if (btn) {
+    setBtnLbl(btn, `Gravity: ${STATE.gravityOn ? 'ON' : 'OFF'}`);
+    btn.classList.toggle('active', STATE.gravityOn);
+  }
   if ($('btn-panel-gravity')) $('btn-panel-gravity').textContent = `Gravity Lock: ${STATE.gravityOn ? 'ON' : 'OFF'}`;
 }
 
