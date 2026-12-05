@@ -164,7 +164,7 @@ export function printExactBoard() {
 }
 
 /* =========================================================================
-   PURE-JS 6-DOF CHARUCO TRACKER (VIDEO + WEBXR RAW RGBA CAMERA FRAMES)
+   PURE-JS 6-DOF CHARUCO TRACKER (FULL-BOARD ROI REFRESH + OUTLIER REJECTION)
    ========================================================================= */
 function solveLin(A, b) {
   const n = b.length, M = A.map((r, i) => [...r, b[i]]);
@@ -234,13 +234,29 @@ function homDLT(srcPts, dstPts) {
   return mat3Mul(TdInv, mat3Mul([...h, 1], Ts));
 }
 
+function markerReprojErr(Hom, m) {
+  const bc = MARKER_CORNERS_M.get(m.id);
+  if (!bc) return Infinity;
+  let maxErr = 0;
+  for (let k = 0; k < 4; k++) {
+    const [X, Y] = bc[k];
+    const d = Hom[6] * X + Hom[7] * Y + Hom[8];
+    if (Math.abs(d) < 1e-8) return Infinity;
+    const px = (Hom[0] * X + Hom[1] * Y + Hom[2]) / d;
+    const py = (Hom[3] * X + Hom[4] * Y + Hom[5]) / d;
+    const err = Math.hypot(px - m.corners[k][0], py - m.corners[k][1]);
+    if (err > maxErr) maxErr = err;
+  }
+  return maxErr;
+}
+
 class CharucoTracker {
   constructor() {
     this.cv = document.createElement('canvas');
     this.ctx = this.cv.getContext('2d', { willReadFrequently: true });
-    this.w = 0; this.h = 0; this.roi = null;
+    this.w = 0; this.h = 0; this.roi = null; this.roiFrames = 0;
   }
-  resetROI() { this.roi = null; }
+  resetROI() { this.roi = null; this.roiFrames = 0; }
   ensure(w, h) {
     if (this.w === w && this.h === h) return;
     this.w = w; this.h = h; this.cv.width = w; this.cv.height = h;
@@ -250,6 +266,7 @@ class CharucoTracker {
     this.vis = new Uint8Array(w * h);
     this.stk = new Int32Array(w * h);
     this.roi = null;
+    this.roiFrames = 0;
   }
   scanRGBA(rgba, rx, ry, rw, rh, fullW, fullH, flipY = false) {
     const { gray, integ, bin } = this, st = rw + 1;
@@ -306,13 +323,22 @@ class CharucoTracker {
     this.ensure(W, H);
     this.ctx.drawImage(video, 0, 0, W, H);
 
+    // Periodic Full-Frame ROI Refresh every 15 frames so large A3/Table boards always scan every visible inch
     let detected = [], usedRoi = false;
-    if (this.roi) {
+    const doFullRefresh = !this.roi || this.roiFrames >= 15;
+    if (!doFullRefresh) {
       const r = this.roi;
       detected = this.scanRegion(r.x, r.y, r.w, r.h, W, H);
-      if (detected.length >= 2) usedRoi = true;
-      else { this.roi = null; detected = this.scanRegion(0, 0, W, H, W, H); }
+      if (detected.length >= 2) {
+        usedRoi = true;
+        this.roiFrames++;
+      } else {
+        this.roi = null;
+        this.roiFrames = 0;
+        detected = this.scanRegion(0, 0, W, H, W, H);
+      }
     } else {
+      this.roiFrames = 0;
       detected = this.scanRegion(0, 0, W, H, W, H);
     }
 
@@ -322,13 +348,14 @@ class CharucoTracker {
         if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
         if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
       }
-      const padX = Math.round(Math.max(50, maxX - minX) * 0.28);
-      const padY = Math.round(Math.max(50, maxY - minY) * 0.28);
+      const padX = Math.round(Math.max(56, maxX - minX) * 0.30);
+      const padY = Math.round(Math.max(56, maxY - minY) * 0.30);
       const rx = Math.max(0, Math.floor(minX - padX)), ry = Math.max(0, Math.floor(minY - padY));
       const rw = Math.min(W - rx, Math.ceil((maxX + padX) - rx)), rh = Math.min(H - ry, Math.ceil((maxY + padY) - ry));
-      this.roi = (rw * rh < W * H * 0.8 && rw >= 72 && rh >= 72) ? { x: rx, y: ry, w: rw, h: rh } : null;
+      this.roi = (rw * rh < W * H * 0.78 && rw >= 72 && rh >= 72) ? { x: rx, y: ry, w: rw, h: rh } : null;
     } else {
       this.roi = null;
+      this.roiFrames = 0;
     }
     const pose = detected.length ? this.estimatePose(detected, W, H, fovDeg) : null;
     return { detected, pose, w: W, h: H, usedRoi, roi: this.roi };
@@ -430,13 +457,49 @@ class CharucoTracker {
     return { id: bestId, corners: [quad[sh], quad[(1 + sh) % 4], quad[(2 + sh) % 4], quad[(3 + sh) % 4]] };
   }
   estimatePose(detected, W, H, fovDeg, fxOverride = 0, fyOverride = 0) {
-    const obj = [], img = [];
-    for (const m of detected) {
-      const bc = MARKER_CORNERS_M.get(m.id);
-      if (bc) for (let k = 0; k < 4; k++) { obj.push(bc[k]); img.push(m.corners[k]); }
-    }
-    const Hom = obj.length >= 4 ? homDLT(obj, img) : null;
+    const buildPairs = (ms) => {
+      const obj = [], img = [];
+      for (const m of ms) {
+        const bc = MARKER_CORNERS_M.get(m.id);
+        if (bc) for (let k = 0; k < 4; k++) { obj.push(bc[k]); img.push(m.corners[k]); }
+      }
+      return { obj, img };
+    };
+
+    const pAll = buildPairs(detected);
+    let Hom = pAll.obj.length >= 4 ? homDLT(pAll.obj, pAll.img) : null;
     if (!Hom) return null;
+
+    // Reprojection Outlier Rejection (prevents glare/misread markers from tilting or flipping the board plane)
+    if (detected.length >= 2) {
+      const thresh = Math.max(9.0, Math.min(W, H) * 0.018);
+      const inliers = detected.filter((m) => markerReprojErr(Hom, m) < thresh);
+
+      if (inliers.length >= 2 && inliers.length < detected.length) {
+        const pIn = buildPairs(inliers);
+        const H2 = homDLT(pIn.obj, pIn.img);
+        if (H2) Hom = H2;
+      } else if (inliers.length < detected.length && detected.length >= 3) {
+        // Fast consensus fallback if a large outlier corrupted the initial DLT fit
+        let bestSet = null;
+        const step = Math.max(1, Math.floor(detected.length / 8));
+        for (let i = 0; i < detected.length; i += step) {
+          const seedM = detected[i];
+          const bc = MARKER_CORNERS_M.get(seedM.id);
+          if (!bc) continue;
+          const Hc = hom4(bc, seedM.corners);
+          if (!Hc) continue;
+          const set = detected.filter((m) => markerReprojErr(Hc, m) < thresh * 1.4);
+          if (!bestSet || set.length > bestSet.length) bestSet = set;
+        }
+        if (bestSet && bestSet.length >= 2) {
+          const pBest = buildPairs(bestSet);
+          const HBest = homDLT(pBest.obj, pBest.img);
+          if (HBest) Hom = HBest;
+        }
+      }
+    }
+
     const fy = fyOverride > 10 ? fyOverride : (H * 0.5) / Math.tan((fovDeg * Math.PI) / 360);
     const fx = fxOverride > 10 ? fxOverride : fy;
     const cx = W * 0.5, cy = H * 0.5;
@@ -476,6 +539,8 @@ export function applyBoardConfig(rawCfg, { broadcast = true } = {}) {
     return false;
   }
   STATE.boardConfig = { ...layout, updatedAt: rawCfg.updatedAt || Date.now() };
+  STATE.hasSmoothPose = false;
+  STATE.arLocked = false;
 
   MARKER_CORNERS_M.clear();
   let id = 0;
