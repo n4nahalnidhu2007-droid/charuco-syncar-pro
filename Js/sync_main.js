@@ -10,6 +10,9 @@ import {
 import {
   stereoVidCanvas, stereoVidCtx, camVideo, renderer, scene, camera, stereoCam, controls,
   anchorGroup, selectionRing, handJointMat,
+  isIOSDevice, isIOSSpatialActive, startIOSSpatialXR, stopIOSSpatialXR,
+  resetIOSGyroHold, recordIOSGyroAnchor, applyIOSGyroHold, getIOSGyroHoldStatus,
+  launchAppleQuickLookUSDZ,
   parseText3D, localBlobCache, objectRuntimes,
   reconcileSceneObjects, addSceneObject, renderObjList, syncSlidersFromSelected,
   updateModeButtons, updateVisibilityGate, drawCoverStereoEye,
@@ -25,8 +28,8 @@ import { DepthOcclusion } from './depth_occlusion.js';
 import { AIDepthEngine } from './ai_depth.js';
 import { WebXRStudio } from './webxr.js';
 
-// Add friendly label for WebXR mode in Joined Devices roster
 MODE_NAMES.xr = 'ARCore XR';
+MODE_NAMES.ios_xr = 'Spatial XR';
 
 /* =========================================================================
    1. PER-DEVICE ROOM IDENTITY, JOINED ROSTER & FIREBASE / LOCAL SYNC
@@ -126,14 +129,15 @@ function applyRoleAndDeviceUI() {
   } else {
     window.selectDrawerTab('objects');
   }
-  updateVisibilityGate(); updateModeButtons(); updateGazeDotsUI();
+  updateVisibilityGate(); updateModeButtons(); updateGazeDotsUI(); updateDepthUI();
 }
 
 async function sendParticipantHeartbeat() {
   if (!STATE.roomCode) return;
+  const reportedMode = isIOSSpatialActive() ? 'ios_xr' : STATE.mode;
   const entry = {
     roomCode: STATE.roomCode, deviceId: STATE.deviceId, deviceName: STATE.deviceName,
-    deviceType: isHost() ? 'host' : STATE.viewerDevice, role: STATE.role, mode: STATE.mode, lastSeen: Date.now()
+    deviceType: isHost() ? 'host' : STATE.viewerDevice, role: STATE.role, mode: reportedMode, lastSeen: Date.now()
   };
   if (fbDb && STATE.userId) {
     try { await fbFns.setDoc(peerDocRef(STATE.roomCode, STATE.deviceId), entry); } catch (_) {}
@@ -297,6 +301,7 @@ async function leaveRoomToLobby() {
     STATE.mode = 'sim';
     await WebXRStudio.stop();
   }
+  if (isIOSSpatialActive()) stopIOSSpatialXR();
   cleanupPresence();
   if (fbUnsubRoom) { fbUnsubRoom(); fbUnsubRoom = null; }
   if (fbUnsubPeers) { fbUnsubPeers(); fbUnsubPeers = null; }
@@ -312,7 +317,7 @@ hooks.syncRoomState = syncRoomState;
 hooks.sendParticipantHeartbeat = sendParticipantHeartbeat;
 
 /* =========================================================================
-   2. PATH 3 HYBRID DEPTH UI (TIER 1: WEBARCORE XR + TIER 2: DEPTH ANYTHING V2)
+   2. UNIFIED SPATIAL XR (ANDROID ARCORE XR + IPHONE SPATIAL XR & QUICK LOOK)
    ========================================================================= */
 const INFERNO_LABELS = { off: '🔥 Inferno: OFF', pip: '🔥 Inferno: PiP', split: '🔥 Inferno: Split', overlay: '🔥 Inferno: Overlay' };
 
@@ -324,11 +329,82 @@ let badgeXRStatus = null;
 let btnPanelDepth = null;
 let btnPanelXR = null;
 
+// Floating iOS / Universal Spatial XR Toolbar (visible to BOTH Host & iPhone Viewers!)
+let iosBar = null;
+let iosStatusTxt = null;
+let btnIosDepth = null;
+
+function ensureIOSSpatialBar() {
+  if (iosBar) return;
+  iosBar = document.createElement('div');
+  iosBar.id = 'ios-spatial-bar';
+  iosBar.style.cssText = [
+    'position:fixed', 'top:96px', 'left:50%', 'transform:translateX(-50%)',
+    'z-index:38', 'display:none', 'flex-wrap:wrap', 'align-items:center', 'justify-content:center',
+    'gap:6px', 'padding:7px 10px', 'border-radius:16px', 'max-width:94vw',
+    'background:rgba(6,10,20,0.88)', 'border:1px solid rgba(34,211,238,0.55)',
+    'backdrop-filter:blur(10px)', 'box-shadow:0 12px 30px rgba(0,0,0,0.55)'
+  ].join(';');
+
+  const qlBtnHtml = isIOSDevice()
+    ? '<button id="btn-ios-quicklook" class="btn sm indigo" type="button">🍎 AR Quick Look</button>'
+    : '';
+
+  iosBar.innerHTML = `
+    <span id="ios-xr-pill" class="mono" style="font-size:11px;font-weight:700;color:#67e8f9;padding:0 4px;">⚡ Spatial XR</span>
+    <button id="btn-ios-depth" class="btn sm" type="button">🧠 AI Depth</button>
+    ${qlBtnHtml}
+    <button id="btn-ios-rescan" class="btn sm" type="button">🔄 Re-Scan</button>
+    <button id="btn-ios-exit" class="btn sm danger" type="button">✕ Exit</button>
+  `;
+  $('app-root')?.appendChild(iosBar);
+
+  iosStatusTxt = $('ios-xr-pill');
+  btnIosDepth = $('btn-ios-depth');
+
+  btnIosDepth?.addEventListener('click', toggleAIDepth);
+  $('btn-ios-quicklook')?.addEventListener('click', launchAppleQuickLookUSDZ);
+  $('btn-ios-rescan')?.addEventListener('click', resetIOSGyroHold);
+  $('btn-ios-exit')?.addEventListener('click', () => {
+    stopIOSSpatialXR();
+    toast('Exited Spatial XR Mode', 'info');
+  });
+}
+
+function updateIOSSpatialBarUI() {
+  if (!iosBar) return;
+  const st = getIOSGyroHoldStatus();
+  const show = st.active && STATE.mode === 'ar';
+  iosBar.style.display = show ? 'flex' : 'none';
+  if (!show) return;
+
+  if (iosStatusTxt) {
+    if (st.gyroHolding) {
+      iosStatusTxt.textContent = '🌀 Gyro Hold (Off-Board)';
+      iosStatusTxt.style.color = '#fde68a';
+    } else if (STATE.arLocked) {
+      iosStatusTxt.textContent = st.imuHasFullQuat
+        ? `🏁 Board + Gyro Locked (${STATE.markerCount})`
+        : `🏁 Board Locked (${STATE.markerCount})`;
+      iosStatusTxt.style.color = '#6ee7b7';
+    } else {
+      iosStatusTxt.textContent = '🏁 Point at ChArUco Board…';
+      iosStatusTxt.style.color = '#67e8f9';
+    }
+  }
+  if (btnIosDepth) {
+    const aiOn = AIDepthEngine.isEnabled();
+    btnIosDepth.classList.toggle('active', aiOn);
+    btnIosDepth.textContent = AIDepthEngine.isLoading() ? '🧠 Loading…' : (aiOn ? '🧠 Depth: ON' : '🧠 AI Depth');
+  }
+}
+
 async function safeSwitchToSim() {
   if (WebXRStudio.isActive()) {
     STATE.mode = 'sim';
     await WebXRStudio.stop();
   }
+  if (isIOSSpatialActive()) stopIOSSpatialXR();
   switchToSim();
 }
 
@@ -338,6 +414,7 @@ async function safeStartARCam() {
     await WebXRStudio.stop();
     return;
   }
+  if (isIOSSpatialActive()) stopIOSSpatialXR();
   await startARCam();
 }
 
@@ -346,23 +423,45 @@ async function safeStartVRMode() {
     STATE.mode = 'vr';
     await WebXRStudio.stop();
   }
+  if (isIOSSpatialActive()) stopIOSSpatialXR();
   await startVRMode();
 }
 
-async function toggleWebXRMode() {
-  await WebXRStudio.toggle(stepSceneObjects);
+// Smart Cross-Platform Spatial XR Toggle: Android -> WebXR ARCore | iPhone -> iOS Spatial XR!
+async function toggleSpatialXRMode() {
+  if (WebXRStudio.isActive()) {
+    await WebXRStudio.stop();
+    updateDepthUI();
+    return;
+  }
+  if (isIOSSpatialActive()) {
+    stopIOSSpatialXR();
+    updateDepthUI();
+    toast('Exited Spatial XR Mode', 'info');
+    return;
+  }
+
+  const xrOk = await WebXRStudio.checkSupport();
+  if (xrOk) {
+    await WebXRStudio.start(stepSceneObjects);
+  } else {
+    ensureIOSSpatialBar();
+    await startIOSSpatialXR();
+  }
   updateDepthUI();
 }
 
 function mountHybridDepthUI() {
-  // 1. Add Tier 1 "⚡ ARCore XR" button right next to 3D / AR / VR mode switcher
+  ensureIOSSpatialBar();
+
+  // 1. Unified "⚡ Spatial XR" button right next to 3D / AR / VR mode switcher (works on Android AND iPhone!)
   const modeSeg = $('btn-mode-ar')?.parentElement;
   if (modeSeg && !$('btn-mode-xr')) {
     btnModeXR = document.createElement('button');
     btnModeXR.id = 'btn-mode-xr';
-    btnModeXR.textContent = '⚡ ARCore XR';
-    btnModeXR.title = 'Native 60 FPS Android ARCore SLAM + Hardware Depth';
-    btnModeXR.addEventListener('click', toggleWebXRMode);
+    btnModeXR.textContent = '⚡ Spatial XR';
+    btnModeXR.title = 'Android: 60 FPS ARCore SLAM + Depth | iPhone: ChArUco + Gyro Hold + Quick Look';
+    btnModeXR.addEventListener('click', toggleSpatialXRMode);
     modeSeg.appendChild(btnModeXR);
   }
 
@@ -394,15 +493,16 @@ function mountHybridDepthUI() {
     card.className = 'card';
     card.innerHTML = `
       <div class="card-t">
-        <span>⚡ Path 3 Hybrid Depth &amp; Spatial Engine</span>
-        <span id="badge-xr-status" class="badge">Checking XR…</span>
+        <span>⚡ Path 3 Hybrid Spatial XR &amp; Depth Engine</span>
+        <span id="badge-xr-status" class="badge">Checking…</span>
       </div>
       <div class="row">
-        <button id="btn-panel-xr" class="btn emerald sm" style="flex:1;">⚡ Launch ARCore XR (60 FPS SLAM + Depth)</button>
+        <button id="btn-panel-xr" class="btn emerald sm" style="flex:1;">⚡ Launch Spatial XR</button>
+        <button id="btn-panel-quicklook" class="btn indigo sm" title="Open in Apple native ARKit Quick Look (.usdz)">🍎 Quick Look (.usdz)</button>
       </div>
       <div style="height:1px;background:rgba(148,163,184,0.16);margin:2px 0;"></div>
       <div class="card-t">
-        <span>🧠 Tier 2: Depth Anything V2 AI (Universal + VR Mode)</span>
+        <span>🧠 Tier 2: Depth Anything V2 AI (Android, iPhone &amp; VR)</span>
         <span id="badge-ai-depth" class="badge">Off</span>
       </div>
       <div class="row">
@@ -429,7 +529,7 @@ function mountHybridDepthUI() {
         </label>
       </div>
       <div class="muted">
-        <b>Tier 1 (ARCore XR):</b> Native 60 FPS Android SLAM + hardware depth (walk off-board). <b>Tier 2 (AI Depth):</b> Works on all cameras &amp; <b>$5 VR Mode</b>.
+        <b>Android:</b> 60 FPS ARCore SLAM + ChArUco Board Auto-Lock + Hardware Depth. <b>iPhone:</b> ChArUco + 3-DoF Gyro Hold + AI Depth + optional <b>🍎 Apple Quick Look</b>.
       </div>
     `;
     paneSpatial.insertBefore(card, paneSpatial.firstChild);
@@ -439,7 +539,8 @@ function mountHybridDepthUI() {
     badgeDepthStatus = $('badge-ai-depth');
     btnPanelDepth = $('btn-panel-aidepth');
 
-    bind('btn-panel-xr', 'click', toggleWebXRMode);
+    bind('btn-panel-xr', 'click', toggleSpatialXRMode);
+    bind('btn-panel-quicklook', 'click', launchAppleQuickLookUSDZ);
     bind('btn-panel-aidepth', 'click', toggleAIDepth);
     bind('btn-depth-recal', 'click', () => AIDepthEngine.resetCalibration());
 
@@ -471,24 +572,24 @@ function mountHybridDepthUI() {
   WebXRStudio.setStatusListener((st) => {
     if (badgeXRStatus) {
       if (st.active) {
-        badgeXRStatus.textContent = st.hasLiveDepth ? 'ARCore Depth Active' : 'ARCore SLAM Active';
+        badgeXRStatus.textContent = st.boardLocked ? 'ARCore Board SLAM' : (st.hasLiveDepth ? 'ARCore Depth Active' : 'ARCore SLAM Active');
+        badgeXRStatus.className = 'badge ok';
+      } else if (isIOSSpatialActive()) {
+        badgeXRStatus.textContent = 'iOS Spatial XR Active';
         badgeXRStatus.className = 'badge ok';
       } else if (st.supported) {
         badgeXRStatus.textContent = 'ARCore Ready';
         badgeXRStatus.className = 'badge cyan';
       } else if (st.checked) {
-        badgeXRStatus.textContent = 'Use AI Depth (No XR)';
-        badgeXRStatus.className = 'badge';
+        badgeXRStatus.textContent = isIOSDevice() ? 'iOS Spatial Ready' : 'Spatial Gyro Ready';
+        badgeXRStatus.className = 'badge cyan';
       }
     }
-    if (btnModeXR) {
-      btnModeXR.classList.toggle('active', st.active);
-      btnModeXR.style.opacity = (!st.supported && st.checked) ? '0.55' : '1';
-    }
     if (btnPanelXR) {
-      btnPanelXR.textContent = st.active
-        ? '✕ Exit ARCore XR Mode'
-        : (st.supported ? '⚡ Launch ARCore XR (60 FPS SLAM + Depth)' : '⚡ ARCore XR (Android Chrome Only)');
+      const anySpatial = st.active || isIOSSpatialActive();
+      btnPanelXR.textContent = anySpatial
+        ? '✕ Exit Spatial XR Mode'
+        : (st.supported ? '⚡ Launch ARCore XR (60 FPS SLAM + Board)' : (isIOSDevice() ? '⚡ Launch iOS Spatial XR (Board + Gyro)' : '⚡ Launch Spatial XR (Board + Gyro)'));
     }
     updateDepthUI();
   });
@@ -508,24 +609,38 @@ function mountHybridDepthUI() {
     updateDepthUI();
   });
 
-  // Async capability detection on startup
   WebXRStudio.checkSupport();
 }
 
 function updateDepthUI() {
   const xrOn = WebXRStudio.isActive();
+  const iosOn = isIOSSpatialActive();
   const aiOn = AIDepthEngine.isEnabled();
   const inf = DepthOcclusion.getInfernoMode();
+
   if (btnTopDepth) btnTopDepth.classList.toggle('hidden', xrOn);
   if (btnTopInferno) {
     btnTopInferno.classList.toggle('hidden', xrOn || !aiOn || STATE.mode !== 'ar');
     btnTopInferno.textContent = INFERNO_LABELS[inf] || '🔥 Inferno';
     btnTopInferno.classList.toggle('active', inf !== 'off');
   }
-  if (btnModeXR) btnModeXR.classList.toggle('active', xrOn);
+  if (btnModeXR) {
+    btnModeXR.classList.toggle('active', xrOn || iosOn);
+    btnModeXR.style.opacity = '1';
+  }
+  if (badgeXRStatus && iosOn && !xrOn) {
+    badgeXRStatus.textContent = 'iOS Spatial XR Active';
+    badgeXRStatus.className = 'badge ok';
+  }
+  if (btnPanelXR && !xrOn) {
+    btnPanelXR.textContent = iosOn
+      ? '✕ Exit Spatial XR Mode'
+      : (WebXRStudio.isSupported() ? '⚡ Launch ARCore XR (60 FPS SLAM + Board)' : (isIOSDevice() ? '⚡ Launch iOS Spatial XR (Board + Gyro)' : '⚡ Launch Spatial XR (Board + Gyro)'));
+  }
   document.querySelectorAll('.inf-mode').forEach((b) => {
     b.classList.toggle('active', b.dataset.inf === inf);
   });
+  updateIOSSpatialBarUI();
 }
 
 async function toggleAIDepth() {
@@ -744,7 +859,6 @@ let frameIdx = 0, lastT = performance.now(), fpsN = 0, fpsLast = performance.now
 function animate(now) {
   requestAnimationFrame(animate);
 
-  // Yield cleanly to WebXR's native 60 FPS setAnimationLoop while ARCore XR is active
   if (WebXRStudio.isActive()) {
     lastT = now;
     return;
@@ -762,7 +876,7 @@ function animate(now) {
     if ($('badge-diag')) $('badge-diag').textContent = `Markers: ${STATE.markerCount}`;
   }
 
-  // 1. Camera / AR Tracking / Hand AI / Depth Anything V2 Worker
+  // 1. Camera / AR Tracking / iOS Gyro Off-Board Hold / Hand AI / Depth Anything V2
   if (STATE.mode === 'sim') {
     controls.update();
     STATE.currentAzimuthDeg = (((Math.atan2(camera.position.x, camera.position.z) * 180) / Math.PI) + 360) % 360;
@@ -789,14 +903,23 @@ function animate(now) {
         if (res.pose) {
           STATE.arLocked = true; STATE.lastLockTime = now;
           applyPoseFusion(res.pose.position, res.pose.quaternion);
+          recordIOSGyroAnchor(STATE.smoothPos, STATE.smoothQuat);
           anchorGroup.position.copy(STATE.smoothPos);
           anchorGroup.quaternion.copy(STATE.smoothQuat);
           const camLoc = STATE.smoothPos.clone().negate().applyQuaternion(STATE.smoothQuat.clone().invert());
           STATE.currentAzimuthDeg = (((Math.atan2(camLoc.x, camLoc.z) * 180) / Math.PI) + 360) % 360;
         } else if (now - STATE.lastLockTime > 320) {
-          STATE.arLocked = false; STATE.hasSmoothPose = false;
+          // In iOS Spatial XR, smoothly hold the 3D scene via live 3-DoF Gyro when looking off-board!
+          if (isIOSSpatialActive() && applyIOSGyroHold()) {
+            STATE.arLocked = false;
+            anchorGroup.position.copy(STATE.smoothPos);
+            anchorGroup.quaternion.copy(STATE.smoothQuat);
+          } else {
+            STATE.arLocked = false; STATE.hasSmoothPose = false;
+          }
         }
         updateVisibilityGate(); updateModeButtons();
+        if (isIOSSpatialActive() && frameIdx % 6 === 0) updateIOSSpatialBarUI();
       } catch (_) {}
     } else if (STATE.poseSoftLocked && STATE.hasSmoothPose) {
       anchorGroup.position.copy(STATE.smoothPos);
