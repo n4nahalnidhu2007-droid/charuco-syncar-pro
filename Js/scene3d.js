@@ -79,7 +79,7 @@ scene.add(rimLight);
 export const anchorGroup = new THREE.Group();
 scene.add(anchorGroup);
 
-// Board-Anchored Shadow-Casting Key Light (travels with ChArUco & ARCore world space so shadows never clip)
+// Board-Anchored Shadow-Casting Key Light
 const shadowKeyLight = new THREE.DirectionalLight(0xffffff, 1.32);
 shadowKeyLight.position.set(0.28, 0.68, 0.32);
 shadowKeyLight.castShadow = true;
@@ -96,7 +96,7 @@ anchorGroup.add(shadowTarget);
 shadowKeyLight.target = shadowTarget;
 anchorGroup.add(shadowKeyLight);
 
-// Invisible AR Ground Contact Shadow Catcher (casts soft shadows onto real tables in AR / VR / Spatial XR)
+// Invisible AR Ground Contact Shadow Catcher
 const arShadowMat = new THREE.ShadowMaterial({ opacity: 0.36, depthWrite: false });
 const arShadowCatcher = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.95), arShadowMat);
 arShadowCatcher.rotation.x = -Math.PI / 2;
@@ -121,7 +121,7 @@ selectionRing.rotation.x = -Math.PI / 2;
 selectionRing.position.y = 0.0012;
 anchorGroup.add(selectionRing);
 
-// Floating mini hint pill for 3D View Edit Obj / Hand Edit
+// Floating mini hint pill for 3D View Edit / Hand Edit
 const editHintPill = document.createElement('div');
 editHintPill.id = 'sim-edit-hint';
 editHintPill.style.cssText = [
@@ -145,6 +145,169 @@ export const handJointMeshes = Array.from({ length: 21 }, () => {
   handOcclGroup.add(m);
   return m;
 });
+
+/* =========================================================================
+   20-STEP CROSS-DEVICE UNDO & RESET ALL SCENE CONTROLS
+   ========================================================================= */
+const MAX_UNDO_STEPS = 20;
+const undoStack = [];
+let arTouchMode = 'spin'; // 'spin' | 'move' for 1-finger drag inside AR / Spatial XR
+let arTouchBar = null;
+let btnArSpin = null;
+let btnArMove = null;
+let btnArUndo = null;
+let btnObjUndo = null;
+
+function cloneObjectsForUndo() {
+  return STATE.objects.map((o) => ({
+    ...o,
+    spec: o.spec ? { ...o.spec } : null
+  }));
+}
+
+export function pushUndoSnapshot() {
+  if (!isHost()) return;
+  undoStack.push({
+    objects: cloneObjectsForUndo(),
+    selectedId: STATE.selectedId
+  });
+  if (undoStack.length > MAX_UNDO_STEPS) undoStack.shift();
+  updateUndoButtonsUI();
+}
+
+export function undoSceneAction() {
+  if (!isHost()) return;
+  if (!undoStack.length) {
+    toast('Nothing to undo', 'info');
+    return;
+  }
+  const snap = undoStack.pop();
+  STATE.objects = snap.objects;
+  STATE.selectedId = snap.selectedId || STATE.objects[0]?.id || null;
+  reconcileSceneObjects();
+  renderObjList();
+  syncSlidersFromSelected();
+  hooks.syncRoomState();
+  updateUndoButtonsUI();
+  toast('Undid last scene change', 'ok');
+}
+
+export function resetAllSceneObjects() {
+  if (!isHost() || !STATE.objects.length) return;
+  pushUndoSnapshot();
+  STATE.objects.forEach((o, idx) => {
+    const ang = idx * 2.4;
+    const rad = idx === 0 ? 0 : Math.min(84, 34 + idx * 8);
+    o.px = Math.round(Math.cos(ang) * rad);
+    o.py = 0;
+    o.pz = Math.round(Math.sin(ang) * rad * 0.65);
+    o.rx = 0;
+    o.ry = 0;
+    o.rz = 0;
+    o.sc = 1.0;
+    o.ex = 0;
+    o.vis = true;
+  });
+  reconcileSceneObjects();
+  renderObjList();
+  syncSlidersFromSelected();
+  hooks.syncRoomState();
+  toast('All objects tidied & reset (Undoable)', 'ok');
+}
+
+function updateUndoButtonsUI() {
+  const hasUndo = undoStack.length > 0;
+  [btnArUndo, btnObjUndo].forEach((b) => {
+    if (!b) return;
+    b.disabled = !hasUndo;
+    b.style.opacity = hasUndo ? '1' : '0.45';
+  });
+}
+
+// Auto-mount Undo + Reset All in Objects tab AND Thumb-Zone AR Touch Bar above bottom drawer
+function mountUpgrade4TouchUI() {
+  // 1. Add Undo + Reset All beside Reset Selected in Tab 1
+  const resetSelBtn = $('btn-obj-reset');
+  if (resetSelBtn && resetSelBtn.parentElement && !$('btn-obj-undo')) {
+    const grp = document.createElement('div');
+    grp.className = 'row';
+    grp.style.gap = '5px';
+
+    btnObjUndo = document.createElement('button');
+    btnObjUndo.id = 'btn-obj-undo';
+    btnObjUndo.type = 'button';
+    btnObjUndo.className = 'btn sm';
+    btnObjUndo.textContent = 'Undo';
+    btnObjUndo.addEventListener('click', undoSceneAction);
+
+    const btnResetAll = document.createElement('button');
+    btnResetAll.id = 'btn-obj-reset-all';
+    btnResetAll.type = 'button';
+    btnResetAll.className = 'btn sm';
+    btnResetAll.textContent = 'Reset All';
+    btnResetAll.addEventListener('click', resetAllSceneObjects);
+
+    resetSelBtn.parentElement.replaceChild(grp, resetSelBtn);
+    grp.appendChild(btnObjUndo);
+    grp.appendChild(resetSelBtn);
+    grp.appendChild(btnResetAll);
+
+    // Record undo snapshot before Reset Selected runs
+    resetSelBtn.addEventListener('click', () => pushUndoSnapshot(), { capture: true });
+  }
+
+  // Record undo snapshot before manual slider drags
+  $('sel-controls')?.addEventListener('pointerdown', (e) => {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.closest('.swatch') || e.target.closest('button'))) {
+      pushUndoSnapshot();
+    }
+  }, { capture: true });
+
+  // 2. Thumb-Zone AR / Spatial XR Touch Bar docked cleanly right above .drawer-box
+  const bottomDrawer = $('bottom-drawer');
+  if (bottomDrawer && !$('ar-touch-bar')) {
+    bottomDrawer.style.flexDirection = 'column';
+    bottomDrawer.style.alignItems = 'center';
+    bottomDrawer.style.gap = '6px';
+
+    arTouchBar = document.createElement('div');
+    arTouchBar.id = 'ar-touch-bar';
+    arTouchBar.className = 'host-only';
+    arTouchBar.style.cssText = [
+      'display:none', 'pointer-events:auto', 'align-items:center', 'gap:5px',
+      'padding:4px 7px', 'border-radius:999px',
+      'background:rgba(9,14,26,0.88)', 'border:1px solid rgba(34,211,238,0.42)',
+      'backdrop-filter:blur(16px)', 'box-shadow:0 10px 26px rgba(0,0,0,0.5)'
+    ].join(';');
+
+    arTouchBar.innerHTML = `
+      <span class="mono" style="font-size:10px;font-weight:700;color:#94a3b8;padding:0 4px;">TOUCH</span>
+      <button id="btn-ar-touch-spin" class="btn sm active" type="button" style="border-radius:999px;padding:4px 10px;">Spin</button>
+      <button id="btn-ar-touch-move" class="btn sm" type="button" style="border-radius:999px;padding:4px 10px;">Move</button>
+      <span style="width:1px;height:14px;background:rgba(255,255,255,0.14);"></span>
+      <button id="btn-ar-touch-undo" class="btn sm" type="button" style="border-radius:999px;padding:4px 10px;">Undo</button>
+      <span style="font-size:10px;color:#67e8f9;padding:0 4px;white-space:nowrap;">Tap Obj • Pinch Scale</span>
+    `;
+
+    bottomDrawer.insertBefore(arTouchBar, bottomDrawer.firstChild);
+
+    btnArSpin = $('btn-ar-touch-spin');
+    btnArMove = $('btn-ar-touch-move');
+    btnArUndo = $('btn-ar-touch-undo');
+
+    const setMode = (m) => {
+      arTouchMode = m;
+      btnArSpin?.classList.toggle('active', m === 'spin');
+      btnArMove?.classList.toggle('active', m === 'move');
+    };
+    btnArSpin?.addEventListener('click', () => setMode('spin'));
+    btnArMove?.addEventListener('click', () => setMode('move'));
+    btnArUndo?.addEventListener('click', undoSceneAction);
+  }
+
+  updateUndoButtonsUI();
+}
+mountUpgrade4TouchUI();
 
 export function dispose3D(grp) {
   if (!grp) return;
@@ -170,7 +333,6 @@ export function rebuildBoardVisuals() {
   const { widthM: W, heightM: H } = STATE.boardConfig;
   const hw = W * 0.5, hh = H * 0.5;
 
-  // Keep AR contact shadow catcher & orthographic shadow frustum tightly sized to active board
   const shadowSpan = clamp(Math.max(W, H) * 0.85, 0.30, 0.75);
   shadowKeyLight.shadow.camera.left = -shadowSpan;
   shadowKeyLight.shadow.camera.right = shadowSpan;
@@ -383,10 +545,13 @@ export async function reconcileSceneObjects() {
     const sig = objSig(o);
     let rt = objectRuntimes.get(o.id);
     if (!rt) {
-      const pivot = new THREE.Group(); anchorGroup.add(pivot);
+      const pivot = new THREE.Group();
+      pivot.userData.sceneObjId = o.id;
+      anchorGroup.add(pivot);
       rt = { pivot, root: null, anim: [], exp: [], spin: 0, sig: '', disp: { px: o.px, py: o.py, pz: o.pz, rx: o.rx, ry: o.ry, rz: o.rz, sc: o.sc, ex: o.ex } };
       objectRuntimes.set(o.id, rt);
     }
+    rt.pivot.userData.sceneObjId = o.id;
     rt.pivot.visible = o.vis !== false;
     if (rt.sig !== sig) {
       rt.sig = sig;
@@ -407,6 +572,7 @@ export async function reconcileSceneObjects() {
 export function addSceneObject(overrides = {}, silent = false) {
   if (!isHost() && !silent) return;
   if (STATE.objects.length >= MAX_OBJECTS) { toast(`Max ${MAX_OBJECTS} objects reached`, 'warn'); return; }
+  if (!silent) pushUndoSnapshot();
   const idx = STATE.objects.length;
   const ang = idx * 2.4, rad = idx === 0 ? 0 : Math.min(84, 34 + idx * 8);
   const obj = {
@@ -445,6 +611,7 @@ export function renderObjList() {
     e.stopPropagation(); if (!isHost()) return;
     const idx = STATE.objects.findIndex((x) => x.id === btn.dataset.id);
     if (idx === -1) return;
+    pushUndoSnapshot();
     if (btn.dataset.act === 'vis') STATE.objects[idx].vis = STATE.objects[idx].vis === false;
     else if (btn.dataset.act === 'del') {
       localBlobCache.delete(btn.dataset.id);
@@ -537,7 +704,7 @@ export async function launchAppleQuickLookUSDZ() {
 }
 
 /* =========================================================================
-   CAMERA-RELATIVE 3D ROTATION & BOARD SLIDE HELPERS (TOUCH + HAND AI)
+   CAMERA-RELATIVE 3D ROTATION, BOARD-PLANE SLIDING & TAP RAYCAST SELECTION
    ========================================================================= */
 const _tmpQ = new THREE.Quaternion();
 const _qYaw = new THREE.Quaternion();
@@ -547,6 +714,20 @@ const _camRight = new THREE.Vector3();
 const _camUp = new THREE.Vector3();
 const _camFwd = new THREE.Vector3();
 const _tmpEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+const _camWorldQ = new THREE.Quaternion();
+const _camWorldPos = new THREE.Vector3();
+const _anchorWorldPos = new THREE.Vector3();
+const _invAnchorQ = new THREE.Quaternion();
+const _pickRay = new THREE.Raycaster();
+const _pickNdc = new THREE.Vector2();
+
+function getActiveRenderCamera() {
+  if (renderer.xr.isPresenting) {
+    const xrCam = renderer.xr.getCamera();
+    return (xrCam && xrCam.cameras && xrCam.cameras.length > 0) ? xrCam.cameras[0] : xrCam;
+  }
+  return camera;
+}
 
 export function bakeAutoSpinIfNeeded(sel) {
   if (!sel || !sel.spin) return;
@@ -563,10 +744,13 @@ export function bakeAutoSpinIfNeeded(sel) {
 export function rotateObjectCameraRelative(sel, dYawRad, dPitchRad, dRollRad = 0) {
   if (!sel) return;
   bakeAutoSpinIfNeeded(sel);
-  camera.updateMatrixWorld();
-  _camRight.set(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
-  _camUp.set(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
-  _camFwd.set(0, 0, -1).applyQuaternion(camera.quaternion).normalize();
+  const activeCam = getActiveRenderCamera();
+  activeCam.updateMatrixWorld();
+  activeCam.getWorldQuaternion(_camWorldQ);
+
+  _camRight.set(1, 0, 0).applyQuaternion(_camWorldQ).normalize();
+  _camUp.set(0, 1, 0).applyQuaternion(_camWorldQ).normalize();
+  _camFwd.set(0, 0, -1).applyQuaternion(_camWorldQ).normalize();
 
   _tmpEuler.set(
     THREE.MathUtils.degToRad(sel.rx || 0),
@@ -595,22 +779,86 @@ export function rotateObjectCameraRelative(sel, dYawRad, dPitchRad, dRollRad = 0
   sel.rz = wrapDeg(THREE.MathUtils.radToDeg(_tmpEuler.z));
 }
 
+// Slides object cleanly flat along the ChArUco board / ARCore table plane from ANY viewing angle!
 export function moveObjectCameraRelativeXZ(sel, dxPx, dyPx) {
   if (!sel) return;
-  camera.updateMatrixWorld();
-  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
-  right.y = 0;
-  if (right.lengthSq() < 1e-5) right.set(1, 0, 0);
-  right.normalize();
+  const activeCam = getActiveRenderCamera();
+  activeCam.updateMatrixWorld(true);
+  anchorGroup.updateMatrixWorld(true);
 
-  const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
-  fwd.y = 0;
-  if (fwd.lengthSq() < 1e-5) fwd.set(0, 0, -1);
-  fwd.normalize();
+  activeCam.getWorldQuaternion(_camWorldQ);
+  activeCam.getWorldPosition(_camWorldPos);
+  anchorGroup.getWorldPosition(_anchorWorldPos);
+  anchorGroup.getWorldQuaternion(_invAnchorQ).invert();
 
-  const speed = 0.55;
-  sel.px = clamp(Math.round((sel.px || 0) + (right.x * dxPx - fwd.x * dyPx) * speed), -150, 150);
-  sel.pz = clamp(Math.round((sel.pz || 0) + (right.z * dxPx - fwd.z * dyPx) * speed), -120, 120);
+  // Transform camera Right, Forward & Up into anchorGroup's local board space
+  _camRight.set(1, 0, 0).applyQuaternion(_camWorldQ).applyQuaternion(_invAnchorQ);
+  _camRight.y = 0;
+  if (_camRight.lengthSq() < 1e-4) _camRight.set(1, 0, 0);
+  _camRight.normalize();
+
+  _camFwd.set(0, 0, -1).applyQuaternion(_camWorldQ).applyQuaternion(_invAnchorQ);
+  _camFwd.y = 0;
+  if (_camFwd.lengthSq() < 0.04) {
+    // Camera is looking straight down vertically -> use camera Up projected onto board plane
+    _camFwd.set(0, 1, 0).applyQuaternion(_camWorldQ).applyQuaternion(_invAnchorQ);
+    _camFwd.y = 0;
+  }
+  if (_camFwd.lengthSq() < 1e-4) _camFwd.set(0, 0, -1);
+  _camFwd.normalize();
+
+  const distM = _camWorldPos.distanceTo(_anchorWorldPos);
+  const mmPerPx = clamp(distM * 1.15, 0.38, 1.35);
+
+  sel.px = clamp(Math.round((sel.px || 0) + (_camRight.x * dxPx - _camFwd.x * dyPx) * mmPerPx), -150, 150);
+  sel.pz = clamp(Math.round((sel.pz || 0) + (_camRight.z * dxPx - _camFwd.z * dyPx) * mmPerPx), -120, 120);
+}
+
+function trySelectObjectAtClientXY(clientX, clientY) {
+  if (!isHost() || !anchorGroup.visible || !STATE.objects.length) return false;
+  const activeCam = getActiveRenderCamera();
+  activeCam.updateMatrixWorld(true);
+  anchorGroup.updateMatrixWorld(true);
+
+  const rect = glCanvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return false;
+  _pickNdc.set(
+    ((clientX - rect.left) / rect.width) * 2 - 1,
+    -((clientY - rect.top) / rect.height) * 2 + 1
+  );
+  _pickRay.setFromCamera(_pickNdc, activeCam);
+
+  const pivots = [];
+  for (const o of STATE.objects) {
+    if (o.vis === false) continue;
+    const rt = objectRuntimes.get(o.id);
+    if (rt && rt.pivot && rt.root) pivots.push(rt.pivot);
+  }
+  if (!pivots.length) return false;
+
+  const hits = _pickRay.intersectObjects(pivots, true);
+  if (!hits.length) return false;
+
+  let node = hits[0].object;
+  let foundId = null;
+  while (node) {
+    if (node.userData && node.userData.sceneObjId) {
+      foundId = node.userData.sceneObjId;
+      break;
+    }
+    node = node.parent;
+  }
+  if (!foundId) return false;
+
+  const targetObj = STATE.objects.find((o) => o.id === foundId);
+  if (!targetObj) return false;
+
+  STATE.selectedId = foundId;
+  renderObjList();
+  syncSlidersFromSelected();
+  hooks.syncRoomState();
+  toast(`Selected: ${targetObj.name}`, 'ok');
+  return true;
 }
 
 /* =========================================================================
@@ -749,7 +997,18 @@ export function stopCameraStream() {
   camVideo.style.display = 'none';
 }
 
+function isDirectAREditActive() {
+  if (!isHost() || STATE.arScreenOn || !anchorGroup.visible) return false;
+  if (STATE.mode === 'ar') return true;
+  if (STATE.mode === 'xr' && !STATE.xrPlacing) return true;
+  return false;
+}
+
 export function updateEditHintPill() {
+  if (arTouchBar) {
+    arTouchBar.style.display = isDirectAREditActive() ? 'inline-flex' : 'none';
+  }
+
   if (STATE.mode !== 'sim' || !isHost()) {
     editHintPill.style.display = 'none';
     return;
@@ -758,7 +1017,7 @@ export function updateEditHintPill() {
     editHintPill.textContent = '3D Hand Edit: Pinch Rotate • 2-Hand / Peace Scale • Fist Move • Palm Release';
     editHintPill.style.display = 'block';
   } else if (STATE.simDragMode === 'edit') {
-    editHintPill.textContent = 'Edit Mode: 1-Finger 3D Rotate • 2-Finger Pinch Scale, Twist & Slide';
+    editHintPill.textContent = 'Edit Mode: Tap Select • 1-Finger 3D Rotate • 2-Finger Pinch Scale & Slide';
     editHintPill.style.display = 'block';
   } else {
     editHintPill.style.display = 'none';
@@ -772,7 +1031,6 @@ export function updateModeButtons() {
   $('sim-drag-seg')?.classList.toggle('hidden', STATE.mode !== 'sim' || !isHost());
   $('btn-sim-orbit')?.classList.toggle('active', STATE.simDragMode === 'orbit');
   $('btn-sim-edit')?.classList.toggle('active', STATE.simDragMode === 'edit');
-  // Keep AR Contact Shadow Catcher active across AR View, VR Mode, iOS Spatial XR, AND ARCore XR!
   arShadowCatcher.visible = STATE.mode !== 'sim';
   if ($('txt-engine')) {
     if (STATE.mode === 'sim') $('txt-engine').textContent = '3D VIEW';
@@ -805,6 +1063,7 @@ export function updateVisibilityGate() {
   alignmentGroup.visible = STATE.overlayOn && STATE.mode !== 'vr';
   anchorDotsGroup.visible = STATE.overlayOn && STATE.mode !== 'vr' && anchorGroup.visible;
   selectionRing.visible = STATE.overlayOn && STATE.mode !== 'vr' && isHost() && STATE.objects.length > 0;
+  updateEditHintPill();
 }
 
 export function drawCoverStereoEye(ctx, vid, dx, dy, dw, dh, mirror) {
@@ -995,9 +1254,11 @@ window.addEventListener('pointerdown', (e) => {
 window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && STATE.mode === 'vr') exitVRModeToAR(); });
 
 /* =========================================================================
-   MULTI-TOUCH 3D VIEW OBJECT EDITOR (1-FINGER TRACKBALL + 2-FINGER PINCH/TWIST/PAN)
+   UNIFIED MULTI-TOUCH EDITOR (3D VIEW + AR VIEW + IOS SPATIAL XR + ARCORE XR)
    ========================================================================= */
 const activePointers = new Map();
+let tapStart = null;
+let gestureUndoSaved = false;
 let pinchStartDist = 0;
 let pinchStartScale = 1;
 let lastTwoAngle = 0;
@@ -1014,8 +1275,32 @@ function getTwoPointerMetrics() {
   };
 }
 
+function isSimEditActive() {
+  return STATE.mode === 'sim' && STATE.simDragMode === 'edit' && isHost() && !STATE.arScreenOn;
+}
+
+function ensureGestureUndoSaved() {
+  if (!gestureUndoSaved) {
+    pushUndoSnapshot();
+    gestureUndoSaved = true;
+  }
+}
+
 glCanvas.addEventListener('pointerdown', (e) => {
-  if (STATE.mode !== 'sim' || STATE.simDragMode !== 'edit' || !isHost()) return;
+  if (!isHost() || STATE.mode === 'vr' || STATE.arScreenOn) return;
+
+  // Track single-tap for Tap-to-Select (works in 3D Orbit, 3D Edit, AR, iOS XR & ARCore XR)
+  if (activePointers.size === 0) {
+    tapStart = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: false };
+    gestureUndoSaved = false;
+  } else {
+    tapStart = null;
+  }
+
+  const simEdit = isSimEditActive();
+  const arEdit = isDirectAREditActive();
+  if (!simEdit && !arEdit) return;
+
   try { glCanvas.setPointerCapture(e.pointerId); } catch (_) {}
   activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -1030,28 +1315,52 @@ glCanvas.addEventListener('pointerdown', (e) => {
 });
 
 glCanvas.addEventListener('pointermove', (e) => {
+  if (tapStart && tapStart.id === e.pointerId) {
+    if (Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) > 9) {
+      tapStart.moved = true;
+    }
+  }
+
   if (!activePointers.has(e.pointerId)) return;
-  if (STATE.mode !== 'sim' || STATE.simDragMode !== 'edit' || !isHost()) {
+  const simEdit = isSimEditActive();
+  const arEdit = isDirectAREditActive();
+  if (!simEdit && !arEdit) {
     activePointers.clear();
     return;
   }
+
   const prev = activePointers.get(e.pointerId);
   const dx = e.clientX - prev.x;
   const dy = e.clientY - prev.y;
   activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
+  // Wait until user actually moves past tap threshold before mutating single-finger drag
+  if (activePointers.size === 1 && tapStart && !tapStart.moved) return;
+
   const sel = getSelectedObj();
   if (!sel) return;
 
   if (activePointers.size === 1) {
-    if (e.shiftKey || e.buttons === 2) {
-      moveObjectCameraRelativeXZ(sel, dx, dy);
-    } else {
-      rotateObjectCameraRelative(sel, dx * 0.011, dy * 0.011, 0);
+    ensureGestureUndoSaved();
+    if (simEdit) {
+      if (e.shiftKey || e.buttons === 2) {
+        moveObjectCameraRelativeXZ(sel, dx, dy);
+      } else {
+        rotateObjectCameraRelative(sel, dx * 0.011, dy * 0.011, 0);
+      }
+    } else if (arEdit) {
+      if (arTouchMode === 'move' || e.shiftKey || e.buttons === 2) {
+        moveObjectCameraRelativeXZ(sel, dx, dy);
+      } else {
+        // Grounded Y-axis spin keeps holograms seated cleanly on their contact shadow
+        bakeAutoSpinIfNeeded(sel);
+        sel.ry = wrapDeg((sel.ry || 0) + dx * 0.75);
+      }
     }
     syncSlidersFromSelected();
     hooks.syncRoomState();
   } else if (activePointers.size >= 2) {
+    ensureGestureUndoSaved();
     const m = getTwoPointerMetrics();
     if (pinchStartDist > 0) {
       sel.sc = clamp(+(pinchStartScale * (m.dist / pinchStartDist)).toFixed(2), 0.3, 2.5);
@@ -1061,7 +1370,12 @@ glCanvas.addEventListener('pointermove', (e) => {
     if (dAng < -Math.PI) dAng += Math.PI * 2;
     lastTwoAngle = m.ang;
     if (Math.abs(dAng) > 0.004 && Math.abs(dAng) < 0.6) {
-      rotateObjectCameraRelative(sel, 0, 0, -dAng);
+      if (simEdit) {
+        rotateObjectCameraRelative(sel, 0, 0, -dAng);
+      } else {
+        bakeAutoSpinIfNeeded(sel);
+        sel.ry = wrapDeg((sel.ry || 0) - THREE.MathUtils.radToDeg(dAng));
+      }
     }
     const mdx = m.mx - lastTwoMid.x;
     const mdy = m.my - lastTwoMid.y;
@@ -1075,16 +1389,26 @@ glCanvas.addEventListener('pointermove', (e) => {
 });
 
 function releaseEditPointer(e) {
+  if (tapStart && tapStart.id === e.pointerId) {
+    const isQuickTap = !tapStart.moved && (performance.now() - tapStart.t < 320);
+    const tx = e.clientX, ty = e.clientY;
+    tapStart = null;
+    if (isQuickTap && !(STATE.mode === 'xr' && STATE.xrPlacing)) {
+      trySelectObjectAtClientXY(tx, ty);
+    }
+  }
+
   if (!activePointers.has(e.pointerId)) return;
   activePointers.delete(e.pointerId);
   try { glCanvas.releasePointerCapture(e.pointerId); } catch (_) {}
   if (activePointers.size < 2) pinchStartDist = 0;
+  if (activePointers.size === 0) gestureUndoSaved = false;
 }
 glCanvas.addEventListener('pointerup', releaseEditPointer);
 glCanvas.addEventListener('pointercancel', releaseEditPointer);
 
 glCanvas.addEventListener('wheel', (e) => {
-  if (STATE.mode === 'sim' && STATE.simDragMode === 'edit' && isHost()) {
+  if ((isSimEditActive() || isDirectAREditActive()) && isHost()) {
     e.preventDefault();
     const sel = getSelectedObj(); if (!sel) return;
     sel.sc = clamp(+(sel.sc - e.deltaY * 0.001).toFixed(2), 0.3, 2.5);
