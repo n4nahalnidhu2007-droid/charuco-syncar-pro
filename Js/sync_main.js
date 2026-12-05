@@ -53,6 +53,352 @@ function updateToolsIndicator() {
 }
 
 /* =========================================================================
+   0. SAVED PREFERENCES, TAB IDENTITY & LAST-ROOM MEMORY (LOCALSTORAGE)
+   ========================================================================= */
+const PREFS_KEY = 'charuco_syncar_prefs_v1';
+const LAST_ROOM_KEY = 'charuco_syncar_last_room_v1';
+const TAB_DEVID_KEY = 'charuco_syncar_tab_devid_v1';
+const LAST_ROOM_TTL_MS = 24 * 60 * 60 * 1000;
+
+function readJSONStorage(store, key) {
+  try {
+    const raw = store.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeJSONStorage(store, key, val) {
+  try {
+    if (val === null) store.removeItem(key);
+    else store.setItem(key, JSON.stringify(val));
+  } catch (_) {}
+}
+
+function detectDefaultViewerDevice() {
+  const ua = navigator.userAgent || '';
+  if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1) || (/Android/i.test(ua) && !/Mobile/i.test(ua))) {
+    return 'tablet';
+  }
+  if (/iPhone|iPod|Android|Mobile/i.test(ua)) return 'phone';
+  return 'laptop';
+}
+
+function initTabDeviceId() {
+  try {
+    const existing = sessionStorage.getItem(TAB_DEVID_KEY);
+    if (existing && existing.length >= 6) {
+      STATE.deviceId = existing;
+    } else {
+      sessionStorage.setItem(TAB_DEVID_KEY, STATE.deviceId);
+    }
+  } catch (_) {}
+}
+
+function setTabDeviceId(devId) {
+  if (!devId) return;
+  STATE.deviceId = devId;
+  try { sessionStorage.setItem(TAB_DEVID_KEY, devId); } catch (_) {}
+  if ($('lobby-dev-id-tag')) $('lobby-dev-id-tag').textContent = `ID: ${STATE.deviceId.slice(-6).toUpperCase()}`;
+}
+
+function selectViewerDeviceTile(devType) {
+  const target = devType || 'phone';
+  window.SELECTED_VIEWER_DEVICE = target;
+  STATE.viewerDevice = target;
+  document.querySelectorAll('#lobby-dev-grid .dev-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.dev === target);
+  });
+}
+
+function saveUserPrefs(partial = {}) {
+  const prev = readJSONStorage(localStorage, PREFS_KEY) || {};
+  const next = {
+    ...prev,
+    deviceName: STATE.deviceName,
+    viewerDevice: window.SELECTED_VIEWER_DEVICE || STATE.viewerDevice || 'phone',
+    fovDeg: STATE.fovDeg,
+    ipdMm: STATE.ipdMm,
+    depthBiasCm: DepthOcclusion.getBiasCm(),
+    depthScale: AIDepthEngine.getManualScale(),
+    ...partial
+  };
+  writeJSONStorage(localStorage, PREFS_KEY, next);
+}
+
+function saveHostBoardPref() {
+  saveUserPrefs({
+    boardConfig: {
+      sheetW_mm: STATE.boardConfig.sheetW_mm,
+      sheetH_mm: STATE.boardConfig.sheetH_mm,
+      squareMM: STATE.boardConfig.squareMM,
+      markerMM: STATE.boardConfig.markerMM
+    }
+  });
+}
+
+function saveLastRoomRecord(code, role) {
+  if (!code) return;
+  writeJSONStorage(localStorage, LAST_ROOM_KEY, {
+    code,
+    role,
+    hostDeviceId: role === 'host' ? STATE.deviceId : null,
+    viewerDevice: window.SELECTED_VIEWER_DEVICE || STATE.viewerDevice || 'phone',
+    savedAt: Date.now()
+  });
+}
+
+function getValidLastRoom() {
+  const rec = readJSONStorage(localStorage, LAST_ROOM_KEY);
+  if (!rec || !rec.code || !rec.savedAt) return null;
+  if (Date.now() - rec.savedAt > LAST_ROOM_TTL_MS) {
+    writeJSONStorage(localStorage, LAST_ROOM_KEY, null);
+    return null;
+  }
+  return rec;
+}
+
+function loadSavedPrefs() {
+  const prefs = readJSONStorage(localStorage, PREFS_KEY) || {};
+  if (prefs.deviceName && typeof prefs.deviceName === 'string' && prefs.deviceName.trim()) {
+    STATE.deviceName = prefs.deviceName.trim().slice(0, 28);
+  }
+  const chosenDev = prefs.viewerDevice || detectDefaultViewerDevice();
+  selectViewerDeviceTile(chosenDev);
+
+  if (Number.isFinite(prefs.fovDeg)) {
+    STATE.fovDeg = clamp(Math.round(prefs.fovDeg), 40, 85);
+    if ($('sl-fov')) $('sl-fov').value = STATE.fovDeg;
+    if ($('val-fov')) $('val-fov').textContent = `${STATE.fovDeg}°`;
+  }
+  if (Number.isFinite(prefs.ipdMm)) {
+    STATE.ipdMm = clamp(Math.round(prefs.ipdMm), 50, 75);
+    stereoCam.eyeSep = STATE.ipdMm * 0.001;
+    if ($('sl-vr-ipd')) $('sl-vr-ipd').value = STATE.ipdMm;
+    if ($('val-vr-ipd')) $('val-vr-ipd').textContent = `${STATE.ipdMm} mm`;
+  }
+  if (Number.isFinite(prefs.depthBiasCm)) {
+    const b = clamp(Number(prefs.depthBiasCm), -4, 8);
+    DepthOcclusion.setBiasCm(b);
+    if ($('sl-depth-bias')) $('sl-depth-bias').value = b;
+    if ($('val-depth-bias')) $('val-depth-bias').textContent = `${b >= 0 ? '+' : ''}${b.toFixed(1)} cm`;
+  }
+  if (Number.isFinite(prefs.depthScale)) {
+    const s = clamp(Number(prefs.depthScale), 0.6, 1.6);
+    AIDepthEngine.setManualScale(s);
+    if ($('sl-depth-scale')) $('sl-depth-scale').value = s;
+    if ($('val-depth-scale')) $('val-depth-scale').textContent = `${s.toFixed(2)}x`;
+  }
+  if (prefs.boardConfig && Number.isFinite(prefs.boardConfig.sheetW_mm) && Number.isFinite(prefs.boardConfig.sheetH_mm)) {
+    STATE.boardConfig = {
+      ...STATE.boardConfig,
+      sheetW_mm: prefs.boardConfig.sheetW_mm,
+      sheetH_mm: prefs.boardConfig.sheetH_mm,
+      squareMM: prefs.boardConfig.squareMM || 40.0,
+      markerMM: prefs.boardConfig.markerMM || 30.0
+    };
+  }
+}
+
+/* =========================================================================
+   0B. INSTANT QR CODE INVITE GENERATOR (LAZY-LOADED + ZERO STARTUP DELAY)
+   ========================================================================= */
+let qrLibPromise = null;
+let qrModalEl = null;
+
+function buildRoomInviteUrl(code) {
+  const u = new URL(window.location.origin + window.location.pathname);
+  u.searchParams.set('room', code);
+  return u.toString();
+}
+
+async function getQRCodeLib() {
+  if (!qrLibPromise) {
+    qrLibPromise = import('https://cdn.jsdelivr.net/npm/qrcode@1.5.4/+esm')
+      .then((m) => m.default || m)
+      .catch(() => null);
+  }
+  return qrLibPromise;
+}
+
+async function renderQRCodeInto(container, url, sizePx = 196) {
+  if (!container || !url) return;
+  container.innerHTML = '<div class="muted" style="padding:18px;color:#334155;">Generating QR…</div>';
+  const QRCode = await getQRCodeLib();
+  if (QRCode && typeof QRCode.toString === 'function') {
+    try {
+      const svg = await QRCode.toString(url, {
+        type: 'svg',
+        width: sizePx,
+        margin: 2,
+        errorCorrectionLevel: 'M',
+        color: { dark: '#050811', light: '#ffffff' }
+      });
+      container.innerHTML = svg;
+      const svgEl = container.querySelector('svg');
+      if (svgEl) {
+        svgEl.style.width = `${sizePx}px`;
+        svgEl.style.height = `${sizePx}px`;
+        svgEl.style.display = 'block';
+      }
+      return;
+    } catch (_) {}
+  }
+  // Clean image fallback if ESM CDN is unreachable
+  const img = document.createElement('img');
+  img.src = `https://api.qrserver.com/v1/create-qr-code/?size=${sizePx}x${sizePx}&margin=6&data=${encodeURIComponent(url)}`;
+  img.alt = 'Room QR Code';
+  img.width = sizePx;
+  img.height = sizePx;
+  img.style.display = 'block';
+  img.style.borderRadius = '6px';
+  container.innerHTML = '';
+  container.appendChild(img);
+}
+
+function ensureQRInviteUI() {
+  // 1. Add "QR Code" button + collapsible inline QR card in Sync Room tab
+  const copyLinkBtn = $('btn-copy-link');
+  const syncActionsRow = copyLinkBtn?.parentElement;
+  if (syncActionsRow && !$('btn-show-qr')) {
+    const qrBtn = document.createElement('button');
+    qrBtn.id = 'btn-show-qr';
+    qrBtn.type = 'button';
+    qrBtn.className = 'btn sm indigo';
+    qrBtn.innerHTML = '<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2"/></svg><span>QR Join</span>';
+    syncActionsRow.insertBefore(qrBtn, $('btn-room-leave') || null);
+    qrBtn.addEventListener('click', openQRInviteModal);
+  }
+
+  const syncCard = copyLinkBtn?.closest('.card');
+  if (syncCard && !$('sync-qr-inline')) {
+    const box = document.createElement('div');
+    box.id = 'sync-qr-inline';
+    box.style.cssText = 'display:none;align-items:center;gap:12px;padding:10px;border-radius:12px;background:rgba(5,8,17,0.65);border:1px solid rgba(255,255,255,0.1);';
+    box.innerHTML = `
+      <div id="sync-qr-thumb" style="background:#fff;padding:6px;border-radius:10px;cursor:pointer;flex-shrink:0;" title="Tap to enlarge QR"></div>
+      <div style="display:flex;flex-direction:column;gap:5px;min-width:0;">
+        <div style="font-size:12px;font-weight:700;color:#f8fafc;">Scan to Join Room</div>
+        <div class="muted">Point any iPhone or Android camera at this QR code to join automatically.</div>
+        <div><button id="btn-qr-enlarge" type="button" class="btn sm cyan" style="border-color:rgba(34,211,238,0.45);color:#67e8f9;">Enlarge QR</button></div>
+      </div>
+    `;
+    syncCard.appendChild(box);
+    $('sync-qr-thumb')?.addEventListener('click', openQRInviteModal);
+    $('btn-qr-enlarge')?.addEventListener('click', openQRInviteModal);
+  }
+
+  // 2. Fullscreen Dark-Glass QR Modal for effortless arm's-length scanning
+  if (!qrModalEl) {
+    qrModalEl = document.createElement('div');
+    qrModalEl.id = 'qr-invite-modal';
+    qrModalEl.style.cssText = 'position:fixed;inset:0;z-index:88;display:none;align-items:center;justify-content:center;padding:18px;background:rgba(5,8,17,0.86);backdrop-filter:blur(16px);';
+    qrModalEl.innerHTML = `
+      <div style="width:min(92vw,340px);background:rgba(11,18,34,0.96);border:1px solid rgba(34,211,238,0.42);border-radius:20px;padding:18px;display:flex;flex-direction:column;align-items:center;gap:12px;box-shadow:0 24px 56px rgba(0,0,0,0.72);text-align:center;">
+        <div style="width:100%;display:flex;align-items:center;justify-content:space-between;">
+          <span class="badge cyan">Instant Room Invite</span>
+          <button id="btn-qr-modal-close" class="btn sm icon-only" type="button" aria-label="Close QR">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div id="qr-modal-canvas" style="background:#ffffff;padding:12px;border-radius:16px;box-shadow:0 8px 26px rgba(0,0,0,0.35);"></div>
+        <div>
+          <div class="muted" style="font-size:10.5px;text-transform:uppercase;letter-spacing:0.08em;">Room Code</div>
+          <div id="qr-modal-code" class="mono" style="font-size:26px;font-weight:700;letter-spacing:0.18em;color:#ffffff;margin-top:2px;">------</div>
+        </div>
+        <div class="muted">Scan with your iPhone or Android camera to open &amp; join live.</div>
+        <div class="row" style="width:100%;">
+          <button id="btn-qr-modal-copy" class="btn primary sm" style="flex:1;" type="button">Copy Invite Link</button>
+          <button id="btn-qr-modal-done" class="btn sm" type="button">Done</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(qrModalEl);
+    const close = () => { qrModalEl.style.display = 'none'; };
+    qrModalEl.addEventListener('click', (e) => { if (e.target === qrModalEl) close(); });
+    $('btn-qr-modal-close')?.addEventListener('click', close);
+    $('btn-qr-modal-done')?.addEventListener('click', close);
+    $('btn-qr-modal-copy')?.addEventListener('click', () => {
+      if (STATE.roomCode) copyText(buildRoomInviteUrl(STATE.roomCode), 'Invite Link');
+    });
+  }
+}
+
+async function refreshInlineQR() {
+  const box = $('sync-qr-inline');
+  const thumb = $('sync-qr-thumb');
+  if (!box || !thumb) return;
+  if (!STATE.roomCode) {
+    box.style.display = 'none';
+    return;
+  }
+  box.style.display = 'flex';
+  await renderQRCodeInto(thumb, buildRoomInviteUrl(STATE.roomCode), 96);
+}
+
+async function openQRInviteModal() {
+  if (!STATE.roomCode) {
+    toast('Create or join a room first', 'warn');
+    return;
+  }
+  ensureQRInviteUI();
+  if ($('qr-modal-code')) $('qr-modal-code').textContent = STATE.roomCode;
+  qrModalEl.style.display = 'flex';
+  await renderQRCodeInto($('qr-modal-canvas'), buildRoomInviteUrl(STATE.roomCode), 220);
+}
+
+/* =========================================================================
+   0C. 1-TAP REJOIN LAST ROOM CHIP IN STARTUP LOBBY
+   ========================================================================= */
+function renderRejoinLastRoomBar() {
+  const old = $('lobby-rejoin-bar');
+  if (old) old.remove();
+
+  // Don't distract if the user just scanned a fresh ?room= QR invite link
+  const urlRoom = new URLSearchParams(window.location.search).get('room');
+  const rec = getValidLastRoom();
+  if (!rec || (urlRoom && urlRoom.trim().toUpperCase() !== rec.code)) return;
+
+  const nameBar = document.querySelector('.lobby-name-bar');
+  if (!nameBar || !nameBar.parentElement) return;
+
+  const bar = document.createElement('div');
+  bar.id = 'lobby-rejoin-bar';
+  bar.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;border-radius:14px;background:rgba(34,211,238,0.10);border:1px solid rgba(34,211,238,0.38);';
+  const roleLabel = rec.role === 'host' ? 'Host' : `Viewer (${DEV_LABELS[rec.viewerDevice] || 'Phone'})`;
+  bar.innerHTML = `
+    <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+      <span class="badge cyan">Recent Room</span>
+      <span class="mono" style="font-size:13px;font-weight:700;letter-spacing:0.12em;color:#fff;">${escapeHtml(rec.code)}</span>
+      <span class="muted">as ${escapeHtml(roleLabel)}</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;">
+      <button id="btn-rejoin-last" class="btn sm primary" type="button">Rejoin ${escapeHtml(rec.code)}</button>
+      <button id="btn-rejoin-dismiss" class="btn sm icon-only" type="button" aria-label="Dismiss">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+  `;
+  nameBar.parentElement.insertBefore(bar, nameBar.nextSibling);
+
+  $('btn-rejoin-dismiss')?.addEventListener('click', () => {
+    writeJSONStorage(localStorage, LAST_ROOM_KEY, null);
+    bar.remove();
+  });
+
+  $('btn-rejoin-last')?.addEventListener('click', async () => {
+    if (rec.role === 'host' && rec.hostDeviceId) {
+      setTabDeviceId(rec.hostDeviceId);
+    } else if (rec.viewerDevice) {
+      selectViewerDeviceTile(rec.viewerDevice);
+    }
+    if ($('inp-lobby-code')) $('inp-lobby-code').value = rec.code;
+    await joinViewerRoom({ restoreSceneIfHost: true });
+  });
+}
+
+/* =========================================================================
    1. PER-DEVICE ROOM IDENTITY, JOINED ROSTER & FIREBASE / LOCAL SYNC
    ========================================================================= */
 let fbDb = null, fbFns = null, fbUnsubRoom = null, fbUnsubPeers = null, syncTimer = null, hbTimer = null;
@@ -100,6 +446,7 @@ function readDeviceName() {
   const raw = ($('inp-lobby-name')?.value || '').trim();
   STATE.deviceName = raw || detectFriendlyDeviceName();
   if ($('inp-lobby-name')) $('inp-lobby-name').value = STATE.deviceName;
+  saveUserPrefs();
   return STATE.deviceName;
 }
 
@@ -151,6 +498,7 @@ function applyRoleAndDeviceUI() {
     window.selectDrawerTab('objects');
   }
   updateVisibilityGate(); updateModeButtons(); updateGazeDotsUI(); updateDepthUI();
+  refreshInlineQR();
 }
 
 async function sendParticipantHeartbeat() {
@@ -214,10 +562,12 @@ function boardConfigDiffers(remoteCfg, localCfg) {
 }
 
 // Host is always the single source of truth for board dimensions (immune to device clock skew!)
-function applyRemoteRoomData(d) {
+function applyRemoteRoomData(d, { silentBoardToast = false } = {}) {
   if (d.boardConfig && boardConfigDiffers(d.boardConfig, STATE.boardConfig)) {
     applyBoardConfig(d.boardConfig, { broadcast: false });
-    toast(`Board synced: ${(STATE.boardConfig.sheetW_mm / 10).toFixed(1)}×${(STATE.boardConfig.sheetH_mm / 10).toFixed(1)} cm (${STATE.boardConfig.markerCount} markers)`, 'ok');
+    if (!silentBoardToast) {
+      toast(`Board synced: ${(STATE.boardConfig.sheetW_mm / 10).toFixed(1)}×${(STATE.boardConfig.sheetH_mm / 10).toFixed(1)} cm (${STATE.boardConfig.markerCount} markers)`, 'ok');
+    }
   }
   if (d.scanMap) {
     const sm = typeof d.scanMap === 'string' ? JSON.parse(d.scanMap) : d.scanMap;
@@ -225,7 +575,15 @@ function applyRemoteRoomData(d) {
   }
   if (d.objects) {
     const arr = typeof d.objects === 'string' ? JSON.parse(d.objects) : d.objects;
-    if (Array.isArray(arr)) { STATE.objects = arr.slice(0, MAX_OBJECTS); reconcileSceneObjects(); }
+    if (Array.isArray(arr)) {
+      STATE.objects = arr.slice(0, MAX_OBJECTS);
+      if (STATE.objects.length && !STATE.objects.some((o) => o.id === STATE.selectedId)) {
+        STATE.selectedId = STATE.objects[0].id;
+      }
+      reconcileSceneObjects();
+      renderObjList();
+      syncSlidersFromSelected();
+    }
   }
 }
 
@@ -285,17 +643,19 @@ async function createHostRoom() {
     localRooms.set(code, { peers: new Map() });
     toast(`Host Room ${code} ready (Local Mode)`, 'ok');
   }
+  saveLastRoomRecord(code, 'host');
   startHeartbeat();
   STATE.inLobby = false;
   $('entry-lobby').style.display = 'none';
   applyRoleAndDeviceUI();
 }
 
-async function joinViewerRoom() {
+async function joinViewerRoom({ restoreSceneIfHost = false } = {}) {
   readDeviceName();
   const code = ($('inp-lobby-code')?.value || '').trim().toUpperCase();
   if (code.length < 4) { toast('Enter a valid 6-character Room Code', 'warn'); return; }
   STATE.viewerDevice = window.SELECTED_VIEWER_DEVICE || 'phone';
+  saveUserPrefs();
   knownPeers.clear(); peersReady = false;
 
   if (await ensureFirebase()) {
@@ -305,8 +665,8 @@ async function joinViewerRoom() {
       const d = snap.data();
       STATE.roomCode = code;
       STATE.role = (d.hostDeviceId && d.hostDeviceId === STATE.deviceId) ? 'host' : 'viewer';
-      if (!isHost()) {
-        try { applyRemoteRoomData(d); } catch (_) {}
+      if (!isHost() || restoreSceneIfHost) {
+        try { applyRemoteRoomData(d, { silentBoardToast: isHost() }); } catch (_) {}
       }
       subscribeRoom(code);
       toast(isHost() ? `Rejoined ${code} as Host` : `Joined ${code} as Viewer (${DEV_LABELS[STATE.viewerDevice]})`, 'ok');
@@ -317,6 +677,7 @@ async function joinViewerRoom() {
     localRooms.set(code, { peers: new Map() });
     toast(`Joined ${code} as Viewer (${DEV_LABELS[STATE.viewerDevice]})`, 'ok');
   }
+  saveLastRoomRecord(code, STATE.role);
   startHeartbeat();
   STATE.inLobby = false;
   $('entry-lobby').style.display = 'none';
@@ -344,6 +705,8 @@ async function leaveRoomToLobby() {
   STATE.roomCode = null; STATE.inLobby = true;
   knownPeers.clear(); peersReady = false;
   window.setToolsPopover?.(false);
+  if (qrModalEl) qrModalEl.style.display = 'none';
+  renderRejoinLastRoomBar();
   $('entry-lobby').style.display = 'flex';
   toast('Returned to Room Lobby', 'warn');
 }
@@ -365,7 +728,6 @@ let badgeXRStatus = null;
 let btnPanelDepth = null;
 let btnPanelXR = null;
 
-// Floating iOS / Universal Spatial XR Toolbar (visible to BOTH Host & iPhone Viewers)
 let iosBar = null;
 let iosStatusTxt = null;
 let btnIosDepth = null;
@@ -484,7 +846,6 @@ async function toggleSpatialXRMode() {
   updateDepthUI();
 }
 
-// Icon-safe wrappers around scene3d/spatial_ai toggles so inline SVGs stay intact
 function safeToggleOverlay() {
   const prevSvg = $('btn-overlay')?.querySelector('svg')?.outerHTML || '';
   toggleOverlay();
@@ -518,8 +879,8 @@ function safeToggleARScreen() {
 
 function mountHybridDepthUI() {
   ensureIOSSpatialBar();
+  ensureQRInviteUI();
 
-  // Wire native HTML controls in Top HUD & Tools Popover
   btnModeXR = $('btn-mode-xr');
   btnTopDepth = $('btn-ai-depth');
   btnTopInferno = $('btn-inferno-view');
@@ -553,12 +914,14 @@ function mountHybridDepthUI() {
     const v = parseFloat(e.target.value);
     DepthOcclusion.setBiasCm(v);
     if ($('val-depth-bias')) $('val-depth-bias').textContent = `${v >= 0 ? '+' : ''}${v.toFixed(1)} cm`;
+    saveUserPrefs();
   });
 
   bind('sl-depth-scale', 'input', (e) => {
     const v = parseFloat(e.target.value);
     AIDepthEngine.setManualScale(v);
     if ($('val-depth-scale')) $('val-depth-scale').textContent = `${v.toFixed(2)}x`;
+    saveUserPrefs();
   });
 
   WebXRStudio.setStatusListener((st) => {
@@ -662,7 +1025,8 @@ hooks.updateDepthUI = updateDepthUI;
    3. UI BINDINGS & STAGE 1 ACTION BRIDGE
    ========================================================================= */
 Object.assign(window.AR_ACTIONS, {
-  createHostRoom, joinViewerRoom,
+  createHostRoom,
+  joinViewerRoom: () => joinViewerRoom({ restoreSceneIfHost: false }),
   switchToSim: safeSwitchToSim,
   startARCam: safeStartARCam,
   startVRMode: safeStartVRMode,
@@ -671,6 +1035,15 @@ Object.assign(window.AR_ACTIONS, {
   toggleGravity: safeToggleGravity,
   toggleGestures: safeToggleGestures,
   toggleARScreen: safeToggleARScreen
+});
+
+// Persist Device Name & Viewer Device selection as user interacts in Lobby
+bind('inp-lobby-name', 'change', () => readDeviceName());
+document.querySelectorAll('#lobby-dev-grid .dev-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    STATE.viewerDevice = btn.dataset.dev || 'phone';
+    saveUserPrefs();
+  });
 });
 
 const swBox = $('color-swatches');
@@ -730,7 +1103,12 @@ bind('btn-url3d', 'click', () => {
     syncSlidersFromSelected(); syncRoomState();
   });
 });
-bind('sl-fov', 'input', (e) => { STATE.fovDeg = parseInt(e.target.value, 10); $('val-fov').textContent = `${STATE.fovDeg}°`; updateCameraProjection(); });
+bind('sl-fov', 'input', (e) => {
+  STATE.fovDeg = parseInt(e.target.value, 10);
+  $('val-fov').textContent = `${STATE.fovDeg}°`;
+  updateCameraProjection();
+  saveUserPrefs();
+});
 bind('btn-spin', 'click', () => { const s = getSelectedObj(); if (!isHost() || !s) return; s.spin = !s.spin; syncSlidersFromSelected(); syncRoomState(); });
 bind('btn-wire', 'click', () => { const s = getSelectedObj(); if (!isHost() || !s) return; s.wf = !s.wf; reconcileSceneObjects(); syncSlidersFromSelected(); syncRoomState(); });
 bind('btn-explode', 'click', () => { const s = getSelectedObj(); if (!isHost() || !s) return; s.ex = s.ex > 0.5 ? 0 : 1; syncSlidersFromSelected(); syncRoomState(); });
@@ -738,12 +1116,18 @@ bind('btn-obj-reset', 'click', () => { const s = getSelectedObj(); if (!isHost()
 
 document.querySelectorAll('.board-preset').forEach((b) => b.addEventListener('click', () => {
   if (!isHost()) return;
-  if (applyBoardConfig({ sheetW_mm: parseFloat(b.dataset.w) * 10, sheetH_mm: parseFloat(b.dataset.h) * 10 })) toast(`Board set to ${b.textContent}`, 'ok');
+  if (applyBoardConfig({ sheetW_mm: parseFloat(b.dataset.w) * 10, sheetH_mm: parseFloat(b.dataset.h) * 10 })) {
+    saveHostBoardPref();
+    toast(`Board set to ${b.textContent} (Saved)`, 'ok');
+  }
 }));
 bind('btn-apply-board', 'click', () => {
   if (!isHost()) return;
   const w = parseFloat($('inp-bw').value), h = parseFloat($('inp-bh').value);
-  if (applyBoardConfig({ sheetW_mm: w * 10, sheetH_mm: h * 10 })) toast(`Board updated (${STATE.boardConfig.cols}×${STATE.boardConfig.rows})`, 'ok');
+  if (applyBoardConfig({ sheetW_mm: w * 10, sheetH_mm: h * 10 })) {
+    saveHostBoardPref();
+    toast(`Board saved (${STATE.boardConfig.cols}×${STATE.boardConfig.rows})`, 'ok');
+  }
 });
 bind('btn-print-board', 'click', printExactBoard);
 bind('btn-fs-board', 'click', () => {
@@ -779,14 +1163,14 @@ bind('btn-panel-gravity', 'click', safeToggleGravity);
 bind('btn-copy-code', 'click', () => { if (STATE.roomCode) copyText(STATE.roomCode, 'Room Code'); });
 bind('btn-copy-link', 'click', () => {
   if (!STATE.roomCode) return;
-  const u = new URL(window.location.href); u.searchParams.set('room', STATE.roomCode);
-  copyText(u.toString(), 'Invite Link');
+  copyText(buildRoomInviteUrl(STATE.roomCode), 'Invite Link');
 });
 bind('btn-room-leave', 'click', leaveRoomToLobby);
 bind('sl-vr-ipd', 'input', (e) => {
   STATE.ipdMm = Number(e.target.value);
   stereoCam.eyeSep = STATE.ipdMm * 0.001;
   if ($('val-vr-ipd')) $('val-vr-ipd').textContent = `${STATE.ipdMm} mm`;
+  saveUserPrefs();
 });
 
 bind('btn-panel-gestures', 'click', safeToggleGestures);
@@ -983,6 +1367,8 @@ function animate(now) {
    ========================================================================= */
 function bootApp() {
   try {
+    initTabDeviceId();
+    loadSavedPrefs();
     if ($('inp-lobby-name')) $('inp-lobby-name').value = STATE.deviceName;
     if ($('lobby-dev-id-tag')) $('lobby-dev-id-tag').textContent = `ID: ${STATE.deviceId.slice(-6).toUpperCase()}`;
     mountHybridDepthUI();
@@ -994,11 +1380,16 @@ function bootApp() {
     updateModeButtons();
     updateHandAIUI();
     updateDepthUI();
+
     const r = new URLSearchParams(window.location.search).get('room');
     if (r && $('inp-lobby-code')) {
-      $('inp-lobby-code').value = r.trim().toUpperCase();
-      toast(`Room ${r.toUpperCase()} pre-filled — select your device & tap Join`, 'ok');
+      const cleanCode = r.trim().toUpperCase().slice(0, 6);
+      $('inp-lobby-code').value = cleanCode;
+      toast(`Room ${cleanCode} ready — tap Join Room as Viewer!`, 'ok');
+    } else {
+      renderRejoinLastRoomBar();
     }
+
     window.__APP_BOOTED__ = true;
     $('boot-error-banner')?.classList.add('hidden');
     requestAnimationFrame(animate);
