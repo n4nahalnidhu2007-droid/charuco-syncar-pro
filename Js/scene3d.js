@@ -17,6 +17,18 @@ export const stereoVidCanvas = $('stereo-video-canvas');
 export const stereoVidCtx = stereoVidCanvas.getContext('2d');
 export const camVideo = $('ar-video');
 
+// Ensure iOS Safari inline video playback attributes are always set
+if (camVideo) {
+  camVideo.setAttribute('playsinline', '');
+  camVideo.setAttribute('webkit-playsinline', '');
+  camVideo.muted = true;
+}
+
+export function isIOSDevice() {
+  const ua = navigator.userAgent || '';
+  return /iPad|iPhone|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+}
+
 export const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -384,6 +396,71 @@ export function syncSlidersFromSelected() {
 }
 
 /* =========================================================================
+   ZERO-LAG LAZY-LOADED APPLE AR QUICK LOOK (.USDZ) FOR IPHONE / IPAD
+   ========================================================================= */
+let quickLookBusy = false;
+
+export async function launchAppleQuickLookUSDZ() {
+  if (quickLookBusy) return;
+  const visibleRts = STATE.objects
+    .filter((o) => o.vis !== false)
+    .map((o) => objectRuntimes.get(o.id))
+    .filter((rt) => rt && rt.pivot && rt.root);
+
+  if (!visibleRts.length) {
+    toast('No visible 3D objects to open in Quick Look', 'warn');
+    return;
+  }
+
+  quickLookBusy = true;
+  toast('Preparing Apple AR Quick Look (.usdz)…', 'info');
+  try {
+    // Lazy-loaded ONLY when user taps button -> zero startup RAM or speed penalty!
+    const { USDZExporter } = await import('three/addons/exporters/USDZExporter.js');
+    const exporter = new USDZExporter();
+
+    const exportGroup = new THREE.Group();
+    for (const rt of visibleRts) {
+      rt.pivot.updateMatrixWorld(true);
+      // Shallow-clone hierarchy (keeps live scene textures/buffers intact—do NOT dispose!)
+      const clonePivot = rt.pivot.clone(true);
+      exportGroup.add(clonePivot);
+    }
+
+    let usdzBytes = null;
+    if (typeof exporter.parseAsync === 'function') {
+      usdzBytes = await exporter.parseAsync(exportGroup);
+    } else {
+      usdzBytes = await exporter.parse(exportGroup);
+    }
+
+    const blob = new Blob([usdzBytes], { type: 'model/vnd.usdz+zip' });
+    const url = URL.createObjectURL(blob);
+
+    // Apple iOS Safari requires <a rel="ar"><img ...></a> to launch native ARKit Quick Look
+    const a = document.createElement('a');
+    a.setAttribute('rel', 'ar');
+    a.setAttribute('href', url);
+    a.setAttribute('download', 'ChArUco_SyncAR_Scene.usdz');
+    const img = document.createElement('img');
+    img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    img.alt = '';
+    img.style.display = 'none';
+    a.appendChild(img);
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    toast(isIOSDevice() ? 'Opening Apple AR Quick Look (Solo ARKit)…' : 'Exported .usdz file (Open on iPhone for Quick Look)', 'ok');
+  } catch (err) {
+    console.error('USDZ export error:', err);
+    toast('AR Quick Look export failed: ' + (err?.message || 'Unsupported mesh'), 'err');
+  } finally {
+    quickLookBusy = false;
+  }
+}
+
+/* =========================================================================
    CAMERA-RELATIVE 3D ROTATION & BOARD SLIDE HELPERS (TOUCH + HAND AI)
    ========================================================================= */
 const _tmpQ = new THREE.Quaternion();
@@ -461,10 +538,106 @@ export function moveObjectCameraRelativeXZ(sel, dxPx, dyPx) {
 }
 
 /* =========================================================================
-   CAMERA, 3D VIEW, AR VIEW & ZERO-BUTTON AR-PASSTHROUGH VR MODE
+   CAMERA, 3D VIEW, AR VIEW, IOS SPATIAL XR & ZERO-BUTTON VR MODE
    ========================================================================= */
 let camStream = null;
 const vrState = { lastTapTs: 0, lastTapX: 0, lastTapY: 0, hintTimer: null };
+
+// iOS / Universal Spatial XR state (ChArUco + 3-DoF Gyro Off-Board Persistence)
+let iosSpatialActive = false;
+let imuListenerAttached = false;
+let imuHasFullQuat = false;
+const imuCamQuat = new THREE.Quaternion();
+const _zee = new THREE.Vector3(0, 0, 1);
+const _imuEuler = new THREE.Euler();
+const _imuQ0 = new THREE.Quaternion();
+const _imuQ1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+
+let hasGyroAnchor = false;
+let gyroHolding = false;
+const gyroAnchorWorldPos = new THREE.Vector3();
+const gyroAnchorWorldQuat = new THREE.Quaternion();
+const _invCurImuQ = new THREE.Quaternion();
+const _holdPos = new THREE.Vector3();
+const _holdQuat = new THREE.Quaternion();
+
+export const isIOSSpatialActive = () => iosSpatialActive;
+export const getIOSGyroHoldStatus = () => ({ active: iosSpatialActive, hasGyroAnchor, gyroHolding, imuHasFullQuat });
+
+export function resetIOSGyroHold() {
+  hasGyroAnchor = false;
+  gyroHolding = false;
+  STATE.arLocked = false;
+  STATE.hasSmoothPose = false;
+  updateVisibilityGate();
+  toast('Point camera at your ChArUco board to re-lock!', 'info');
+}
+
+export function recordIOSGyroAnchor(camSpacePos, camSpaceQuat) {
+  gyroHolding = false;
+  if (!imuHasFullQuat) return;
+  gyroAnchorWorldPos.copy(camSpacePos).applyQuaternion(imuCamQuat);
+  gyroAnchorWorldQuat.copy(imuCamQuat).multiply(camSpaceQuat).normalize();
+  hasGyroAnchor = true;
+}
+
+export function applyIOSGyroHold() {
+  if (!iosSpatialActive || !hasGyroAnchor || !imuHasFullQuat) {
+    gyroHolding = false;
+    return false;
+  }
+  _invCurImuQ.copy(imuCamQuat).invert();
+  _holdPos.copy(gyroAnchorWorldPos).applyQuaternion(_invCurImuQ);
+  _holdQuat.copy(_invCurImuQ).multiply(gyroAnchorWorldQuat).normalize();
+  STATE.smoothPos.lerp(_holdPos, 0.45);
+  STATE.smoothQuat.slerp(_holdQuat, 0.45);
+  STATE.hasSmoothPose = true;
+  gyroHolding = true;
+  return true;
+}
+
+export async function startIOSSpatialXR() {
+  // IMPORTANT: Request iOS DeviceOrientation permission immediately inside user tap gesture!
+  if (STATE.imuSupported) {
+    try {
+      if (typeof DeviceOrientationEvent?.requestPermission === 'function') {
+        const perm = await DeviceOrientationEvent.requestPermission();
+        if (perm === 'granted') attachIMUListener(true);
+      } else {
+        attachIMUListener(true);
+      }
+    } catch (_) {
+      // Motion denied — ChArUco + AI Depth still work cleanly!
+    }
+  }
+
+  const ok = await startARCam();
+  if (!ok) return false;
+
+  iosSpatialActive = true;
+  hasGyroAnchor = false;
+  gyroHolding = false;
+  updateModeButtons();
+  hooks.updateDepthUI?.();
+  hooks.sendParticipantHeartbeat();
+  toast(
+    isIOSDevice()
+      ? '⚡ iOS Spatial XR Active! Point at ChArUco board to lock with Gyro hold.'
+      : '⚡ Spatial XR Active! Point at ChArUco board to lock with Gyro hold.',
+    'ok'
+  );
+  return true;
+}
+
+export function stopIOSSpatialXR() {
+  if (!iosSpatialActive) return;
+  iosSpatialActive = false;
+  hasGyroAnchor = false;
+  gyroHolding = false;
+  updateModeButtons();
+  hooks.updateDepthUI?.();
+  hooks.sendParticipantHeartbeat();
+}
 
 export function applySimCameraPip(on) {
   if (on && STATE.mode === 'sim') {
@@ -522,12 +695,21 @@ export function updateEditHintPill() {
 
 export function updateModeButtons() {
   $('btn-mode-sim')?.classList.toggle('active', STATE.mode === 'sim');
-  $('btn-mode-ar')?.classList.toggle('active', STATE.mode === 'ar');
+  $('btn-mode-ar')?.classList.toggle('active', STATE.mode === 'ar' && !iosSpatialActive);
   $('btn-mode-vr')?.classList.toggle('active', STATE.mode === 'vr');
   $('sim-drag-seg')?.classList.toggle('hidden', STATE.mode !== 'sim' || !isHost());
   $('btn-sim-orbit')?.classList.toggle('active', STATE.simDragMode === 'orbit');
   $('btn-sim-edit')?.classList.toggle('active', STATE.simDragMode === 'edit');
-  if ($('txt-engine')) $('txt-engine').textContent = STATE.mode === 'sim' ? '3D VIEW' : STATE.mode === 'vr' ? 'VR MODE' : (STATE.arLocked ? 'AR LOCKED' : 'AR SEARCH');
+  if ($('txt-engine')) {
+    if (STATE.mode === 'sim') $('txt-engine').textContent = '3D VIEW';
+    else if (STATE.mode === 'vr') $('txt-engine').textContent = 'VR MODE';
+    else if (STATE.mode === 'xr') $('txt-engine').textContent = 'ARCORE XR';
+    else if (iosSpatialActive) {
+      $('txt-engine').textContent = gyroHolding ? 'GYRO HOLD' : (STATE.arLocked ? 'SPATIAL LOCKED' : 'SPATIAL SCAN');
+    } else {
+      $('txt-engine').textContent = STATE.arLocked ? 'AR LOCKED' : 'AR SEARCH';
+    }
+  }
   updateEditHintPill();
 }
 
@@ -540,9 +722,9 @@ export function updateVisibilityGate() {
     if (ban) ban.style.display = 'none';
   } else {
     simBoardGroup.visible = false;
-    const locked = STATE.arLocked || (STATE.poseSoftLocked && STATE.hasSmoothPose);
+    const locked = STATE.arLocked || (STATE.poseSoftLocked && STATE.hasSmoothPose) || (iosSpatialActive && gyroHolding);
     anchorGroup.visible = locked;
-    if (ban) ban.style.display = (STATE.mode === 'ar' && !locked) ? 'block' : 'none';
+    if (ban) ban.style.display = (STATE.mode === 'ar' && !locked && !iosSpatialActive) ? 'block' : 'none';
   }
   alignmentGroup.visible = STATE.overlayOn && STATE.mode !== 'vr';
   anchorDotsGroup.visible = STATE.overlayOn && STATE.mode !== 'vr' && anchorGroup.visible;
@@ -566,10 +748,21 @@ export async function ensureCameraRunning() {
   if (camStream && camVideo.readyState >= 2) return true;
   stopCameraStream();
   try {
-    camStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: STATE.facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
-      audio: false
-    });
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: STATE.facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+    } catch (_) {
+      // iOS Safari fallback if strict resolution constraints are rejected
+      camStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: STATE.facing } },
+        audio: false
+      });
+    }
+    camVideo.setAttribute('playsinline', '');
+    camVideo.setAttribute('webkit-playsinline', '');
+    camVideo.muted = true;
     camVideo.srcObject = camStream;
     await camVideo.play();
     return true;
@@ -591,7 +784,7 @@ export async function startARCam() {
   applySimCameraPip(false);
 
   const ok = await ensureCameraRunning();
-  if (!ok) { switchToSim(); return; }
+  if (!ok) { switchToSim(); return false; }
   STATE.mode = 'ar';
   STATE.arLocked = false; STATE.hasSmoothPose = false; STATE.poseSoftLocked = false;
   controls.enabled = false;
@@ -601,15 +794,16 @@ export async function startARCam() {
   camVideo.style.display = 'block';
   updateVisibilityGate(); updateModeButtons(); hooks.updateGazeDotsUI(); hooks.sendParticipantHeartbeat();
   hooks.updateDepthUI?.();
+  return true;
 }
 
 export async function startVRMode() {
   if (!canUseVR()) { toast('VR Mode is available for Phone Viewers & Host', 'warn'); return; }
+  iosSpatialActive = false;
   applySimCameraPip(false);
   const ok = await ensureCameraRunning();
   if (!ok) { switchToSim(); return; }
 
-  // Hide 2D Inferno canvas during Stereo VR so headset view stays 100% clean (Z-occlusion still runs!)
   DepthOcclusion.setInfernoMode('off');
 
   STATE.mode = 'vr';
@@ -666,6 +860,9 @@ export function switchToSim() {
   renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
   ovCtx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
 
+  iosSpatialActive = false;
+  hasGyroAnchor = false;
+  gyroHolding = false;
   DepthOcclusion.setInfernoMode('off');
 
   STATE.mode = 'sim'; STATE.poseSoftLocked = false;
@@ -688,8 +885,13 @@ export function setSimEdit() { if (!isHost()) return; STATE.simDragMode = 'edit'
 export async function flipCam() {
   STATE.facing = STATE.facing === 'environment' ? 'user' : 'environment';
   if (isARTrackingMode()) {
+    const keepIOS = iosSpatialActive;
     stopCameraStream();
-    STATE.mode === 'vr' ? startVRMode() : startARCam();
+    if (STATE.mode === 'vr') await startVRMode();
+    else {
+      await startARCam();
+      if (keepIOS) { iosSpatialActive = true; updateModeButtons(); hooks.updateDepthUI?.(); }
+    }
   } else if (STATE.mode === 'sim' && STATE.gesturesOn) {
     stopCameraStream();
     if (await ensureCameraRunning()) applySimCameraPip(true);
@@ -833,7 +1035,7 @@ export function onResize() {
 window.addEventListener('resize', onResize);
 
 /* =========================================================================
-   IMU GRAVITY LOCK & 360° SCANNER
+   IMU GRAVITY LOCK, 3-DOF GYRO QUATERNION & 360° SCANNER
    ========================================================================= */
 function handleOrientation(e) {
   if (e.beta === null || e.gamma === null) return;
@@ -845,11 +1047,38 @@ function handleOrientation(e) {
   else if (ang === 180) { gx = -gx; gy = -gy; }
   STATE.imuUpCam.set(gx, gy, -gz).normalize();
   STATE.imuHasReading = true;
+
+  // Full 3-DoF Camera Orientation Quaternion (powers iOS Spatial XR off-board gyro hold!)
+  if (e.alpha !== null) {
+    const a = (e.alpha * Math.PI) / 180;
+    const orient = (ang * Math.PI) / 180;
+    _imuEuler.set(b, a, -g, 'YXZ');
+    imuCamQuat.setFromEuler(_imuEuler);
+    imuCamQuat.multiply(_imuQ1);
+    imuCamQuat.multiply(_imuQ0.setFromAxisAngle(_zee, -orient));
+    imuHasFullQuat = true;
+  }
+}
+
+function attachIMUListener(enableGravityFlag = false) {
+  if (!imuListenerAttached) {
+    window.addEventListener('deviceorientation', handleOrientation, { passive: true });
+    imuListenerAttached = true;
+  }
+  if (enableGravityFlag) {
+    STATE.gravityOn = true;
+    if ($('btn-gravity')) { $('btn-gravity').textContent = 'Gravity: ON'; $('btn-gravity').classList.add('active'); }
+    if ($('btn-panel-gravity')) $('btn-panel-gravity').textContent = 'Gravity Lock: ON';
+  }
 }
 
 export async function toggleGravity() {
   if (STATE.gravityOn) {
-    window.removeEventListener('deviceorientation', handleOrientation);
+    if (!iosSpatialActive && imuListenerAttached) {
+      window.removeEventListener('deviceorientation', handleOrientation);
+      imuListenerAttached = false;
+      imuHasFullQuat = false;
+    }
     STATE.gravityOn = false; STATE.imuHasReading = false;
   } else {
     if (!STATE.imuSupported) { toast('IMU sensor not available on this device', 'warn'); return; }
@@ -857,8 +1086,7 @@ export async function toggleGravity() {
       if (typeof DeviceOrientationEvent?.requestPermission === 'function') {
         if ((await DeviceOrientationEvent.requestPermission()) !== 'granted') return;
       }
-      window.addEventListener('deviceorientation', handleOrientation, { passive: true });
-      STATE.gravityOn = true;
+      attachIMUListener(true);
       toast('IMU Gravity Z-Axis Lock ON', 'ok');
     } catch (_) { toast('Could not enable Gravity Lock', 'warn'); }
   }
