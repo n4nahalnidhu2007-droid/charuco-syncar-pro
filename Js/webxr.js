@@ -28,7 +28,7 @@ function installXRDepthBindingGuard() {
   proto.__syncarDepthGuarded = true;
 }
 
-// Minimal WebGL2 GPU Downscale Blitter for WebXR camera-access textures (zero VBO conflict)
+// Minimal WebGL2 GPU Downscale Blitter for WebXR camera-access textures
 class XRCameraBlitter {
   constructor() {
     this.gl = null;
@@ -117,7 +117,6 @@ class XRCameraBlitter {
     if (!gl || !camTex || !srcW || !srcH) return null;
     if (!this.init(gl)) return null;
 
-    // Downscale to crisp ~560px long side (fast CPU ChArUco decode + tiny GPU readback)
     const sc = Math.min(1, 560 / Math.max(srcW, srcH));
     const tw = Math.max(240, Math.round(srcW * sc));
     const th = Math.max(180, Math.round(srcH * sc));
@@ -198,7 +197,7 @@ export const WebXRStudio = (() => {
   const _gravAlign = new THREE.Quaternion();
   const _worldUp = new THREE.Vector3(0, 1, 0);
 
-  // 3D Hit-Test Surface Reticle (manual fallback when no ChArUco board is used)
+  // 3D Hit-Test Surface Reticle
   const reticle = new THREE.Group();
   reticle.matrixAutoUpdate = false;
   reticle.visible = false;
@@ -221,6 +220,12 @@ export const WebXRStudio = (() => {
   let btnXrDepthVis = null;
   let onStatusChange = () => {};
 
+  function setPlacingFlag(val) {
+    placingMode = Boolean(val);
+    STATE.xrPlacing = placingMode;
+    updateModeButtons();
+  }
+
   function notify() {
     onStatusChange({
       supported, checked, active, hasDepthFeature, hasLiveDepth,
@@ -233,29 +238,27 @@ export const WebXRStudio = (() => {
     xrBar = document.createElement('div');
     xrBar.id = 'xr-action-bar';
     xrBar.style.cssText = [
-      'position:fixed', 'top:96px', 'left:50%', 'transform:translateX(-50%)',
+      'position:fixed', 'top:84px', 'left:50%', 'transform:translateX(-50%)',
       'z-index:38', 'display:none', 'flex-wrap:wrap', 'align-items:center', 'justify-content:center',
-      'gap:6px', 'padding:7px 10px', 'border-radius:16px', 'max-width:94vw',
-      'background:rgba(6,10,20,0.88)', 'border:1px solid rgba(52,211,153,0.55)',
-      'backdrop-filter:blur(10px)', 'box-shadow:0 12px 30px rgba(0,0,0,0.55)'
+      'gap:6px', 'padding:6px 10px', 'border-radius:14px', 'max-width:94vw'
     ].join(';');
 
     xrBar.innerHTML = `
-      <span id="xr-status-pill" class="mono" style="font-size:11px;font-weight:700;color:#6ee7b7;padding:0 4px;">⚡ ARCore SLAM</span>
-      <button id="btn-xr-board" class="btn sm active" type="button">🏁 Scan Board</button>
-      <button id="btn-xr-place" class="btn sm primary" type="button">📍 Manual Place</button>
-      <button id="btn-xr-depthvis" class="btn sm" type="button">🔥 Depth View</button>
-      <button id="btn-xr-exit" class="btn sm danger" type="button">✕ Exit XR</button>
+      <span id="xr-status-pill" class="mono" style="font-size:11px;font-weight:700;color:#6ee7b7;padding:0 4px;">ARCore SLAM</span>
+      <button id="btn-xr-board" class="btn sm active" type="button">Scan Board</button>
+      <button id="btn-xr-place" class="btn sm primary" type="button">Manual Place</button>
+      <button id="btn-xr-depthvis" class="btn sm" type="button">Depth View</button>
+      <button id="btn-xr-exit" class="btn sm danger" type="button">Exit XR</button>
     `;
     $('app-root')?.appendChild(xrBar);
 
     xrStatusTxt = $('xr-status-pill');
-    btnXrBoard = $('btn-xr-board');
     btnXrPlace = $('btn-xr-place');
+    btnXrBoard = $('btn-xr-board');
     btnXrDepthVis = $('btn-xr-depthvis');
 
-    // Guard all HUD panels from firing accidental WebXR select taps
-    ['top-hud', 'bottom-drawer', 'xr-action-bar'].forEach((id) => {
+    // Guard all HUD panels & AR touch bar from firing accidental WebXR select taps
+    ['top-hud', 'bottom-drawer', 'xr-action-bar', 'ar-touch-bar'].forEach((id) => {
       const el = $(id);
       if (el) el.addEventListener('beforexrselect', (ev) => ev.preventDefault());
     });
@@ -275,7 +278,7 @@ export const WebXRStudio = (() => {
       const next = !DepthOcclusion.isXRVisualOverlay();
       DepthOcclusion.setXRVisualOverlay(next);
       btnXrDepthVis.classList.toggle('active', next);
-      btnXrDepthVis.textContent = next ? '🔥 Depth: ON' : '🔥 Depth View';
+      btnXrDepthVis.textContent = next ? 'Depth: ON' : 'Depth View';
     });
 
     $('btn-xr-exit')?.addEventListener('click', () => stop());
@@ -289,30 +292,30 @@ export const WebXRStudio = (() => {
     const depthLabel = hasLiveDepth ? '60 FPS Depth' : (hasDepthFeature ? 'Depth Init…' : 'SLAM');
     if (xrStatusTxt) {
       if (boardLocked && !scanningBoard) {
-        xrStatusTxt.textContent = `🏁 Board Locked (${boardMarkerCount}) • ${depthLabel}`;
+        xrStatusTxt.textContent = `Board Locked (${boardMarkerCount}) • ${depthLabel}`;
       } else if (boardLocked && scanningBoard) {
-        xrStatusTxt.textContent = `🏁 Refining Board (${boardHitsCount}/5)…`;
+        xrStatusTxt.textContent = `Refining Board (${boardHitsCount}/5)…`;
       } else if (scanningBoard && hasCameraAccess) {
         xrStatusTxt.textContent = reticle.visible
-          ? `🏁 Point at ChArUco Board (or tap Place)`
-          : `🏁 Scanning for ChArUco Board…`;
+          ? 'Point at ChArUco Board (or tap Place)'
+          : 'Scanning for ChArUco Board…';
       } else if (placingMode) {
         xrStatusTxt.textContent = reticle.visible
-          ? `⚡ Surface Found — Tap Place (${depthLabel})`
-          : `⚡ Move phone slowly to scan table…`;
+          ? `Surface Found — Tap Place (${depthLabel})`
+          : 'Move phone slowly to scan table…';
       } else {
-        xrStatusTxt.textContent = `⚡ ARCore Locked • ${depthLabel}`;
+        xrStatusTxt.textContent = `ARCore Locked • ${depthLabel}`;
       }
     }
 
     if (btnXrBoard) {
       btnXrBoard.style.display = hasCameraAccess ? 'inline-flex' : 'none';
-      btnXrBoard.textContent = scanningBoard ? '🏁 Scanning…' : (boardLocked ? '🔄 Re-Lock Board' : '🏁 Scan Board');
+      btnXrBoard.textContent = scanningBoard ? 'Scanning…' : (boardLocked ? 'Re-Lock Board' : 'Scan Board');
       btnXrBoard.classList.toggle('active', scanningBoard);
     }
 
     if (btnXrPlace) {
-      btnXrPlace.textContent = placingMode ? '📍 Place Here' : '📍 Move Scene';
+      btnXrPlace.textContent = placingMode ? 'Place Here' : 'Move Scene';
       btnXrPlace.className = placingMode ? 'btn sm primary' : 'btn sm emerald';
     }
 
@@ -320,7 +323,7 @@ export const WebXRStudio = (() => {
       btnXrDepthVis.style.display = hasDepthFeature ? 'inline-flex' : 'none';
       const visOn = DepthOcclusion.isXRVisualOverlay();
       btnXrDepthVis.classList.toggle('active', visOn);
-      btnXrDepthVis.textContent = visOn ? '🔥 Depth: ON' : '🔥 Depth View';
+      btnXrDepthVis.textContent = visOn ? 'Depth: ON' : 'Depth View';
     }
   }
 
@@ -349,7 +352,7 @@ export const WebXRStudio = (() => {
     scanningBoard = true;
     boardLocked = false;
     boardHitsCount = 0;
-    placingMode = true;
+    setPlacingFlag(true);
     updateToolbarUI();
     notify();
     toast('Point camera at your ChArUco board to auto-lock in ARCore!', 'info');
@@ -374,31 +377,30 @@ export const WebXRStudio = (() => {
     anchorGroup.visible = true;
     alignmentGroup.visible = false;
     placedOnce = true;
-    placingMode = false;
     scanningBoard = false;
     boardLocked = false;
     reticle.visible = false;
+    setPlacingFlag(false);
     updateToolbarUI();
     notify();
-    toast('Scene placed in 6-DoF ARCore space!', 'ok');
+    toast('Scene placed — tap objects to select, drag to spin, pinch to scale!', 'ok');
   }
 
   function enableReposition() {
     if (!active) return;
-    placingMode = true;
     scanningBoard = hasCameraAccess;
     boardLocked = false;
     boardHitsCount = 0;
+    setPlacingFlag(true);
     updateToolbarUI();
     notify();
-    toast('Point at ChArUco board or tap Manual Place on any table', 'info');
+    toast('Point at ChArUco board or tap Place Here on any table', 'info');
   }
 
-  // Scan live ARCore camera image for ChArUco board & lock it directly into ARCore 6-DoF world space!
   function tryScanCharucoInXR(view, now) {
     if (!scanningBoard || !glBinding || !view?.camera) return;
     if (typeof glBinding.getCameraImage !== 'function') return;
-    if (now - lastBoardScanTs < 240) return; // ~4 Hz scan keeps ARCore at silky 60 FPS
+    if (now - lastBoardScanTs < 240) return;
     lastBoardScanTs = now;
 
     let camTex = null;
@@ -414,7 +416,6 @@ export const WebXRStudio = (() => {
     const frameBuf = camBlitter.readCameraTexture(camTex, camW, camH);
     if (!frameBuf) return;
 
-    // Extract exact metric focal lengths from ARCore's live view.projectionMatrix
     const P = view.projectionMatrix;
     let fx = 0, fy = 0;
     if (P && P.length >= 16 && P[0] > 0.1 && P[5] > 0.1) {
@@ -439,7 +440,6 @@ export const WebXRStudio = (() => {
     });
 
     if (!res.pose || !res.detected.length) {
-      // Auto-probe Y orientation on first misses in case OEM GPU texture origin differs
       if (!flipLocked) {
         flipMissStreak++;
         if (flipMissStreak >= 3) {
@@ -455,7 +455,6 @@ export const WebXRStudio = (() => {
     boardMarkerCount = res.detected.length;
     STATE.markerCount = boardMarkerCount;
 
-    // Enforce board normal facing camera (prevents upside-down PnP flip)
     const qCamBoard = res.pose.quaternion.clone();
     const pCamBoard = res.pose.position.clone();
     _upVec.set(0, 1, 0).applyQuaternion(qCamBoard).normalize();
@@ -464,14 +463,11 @@ export const WebXRStudio = (() => {
       qCamBoard.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI));
     }
 
-    // Transform board pose from Camera Space -> ARCore 6-DoF World Space:
-    // T_world_board = T_world_cam * T_cam_board
     _mWorldCam.fromArray(view.transform.matrix);
     _mCamBoard.compose(pCamBoard, qCamBoard, _wScale.set(1, 1, 1));
     _mWorldBoard.multiplyMatrices(_mWorldCam, _mCamBoard);
     _mWorldBoard.decompose(_wPos, _wQuat, _wScale);
 
-    // If board is lying flat on a table, snap its up-vector cleanly to ARCore's true gravity +Y
     _upVec.set(0, 1, 0).applyQuaternion(_wQuat).normalize();
     if (_upVec.y > 0.72) {
       _gravAlign.setFromUnitVectors(_upVec, _worldUp);
@@ -485,14 +481,13 @@ export const WebXRStudio = (() => {
       alignmentGroup.visible = STATE.overlayOn;
       boardLocked = true;
       placedOnce = true;
-      placingMode = false;
       reticle.visible = false;
       boardHitsCount = 1;
+      setPlacingFlag(false);
       updateToolbarUI();
       notify();
-      toast(`🏁 ChArUco Board Locked in ARCore (${boardMarkerCount} markers)!`, 'ok');
+      toast(`ChArUco Board Locked in ARCore (${boardMarkerCount} markers)!`, 'ok');
     } else {
-      // Smooth temporal refinement while ignoring wild single-frame PnP outliers
       const distJump = anchorGroup.position.distanceTo(_wPos);
       if (distJump < 0.16) {
         const a = res.detected.length >= 2 ? 0.35 : 0.2;
@@ -500,13 +495,12 @@ export const WebXRStudio = (() => {
         anchorGroup.quaternion.slerp(_wQuat, a);
         boardHitsCount++;
       }
-      // Once settled cleanly, stop GPU readback so ARCore stays at pure 60 FPS off-board!
       if (boardHitsCount >= 5) {
         scanningBoard = false;
         alignmentGroup.visible = false;
         updateToolbarUI();
         notify();
-        toast('Board anchor settled — walk freely anywhere around the table!', 'ok');
+        toast('Board anchor settled — touch holograms to spin, slide & scale!', 'ok');
       }
     }
   }
@@ -523,7 +517,6 @@ export const WebXRStudio = (() => {
     ensureXRToolbar();
     $('boot-error-banner')?.classList.add('hidden');
 
-    // Cleanly stop getUserMedia & AI Depth BEFORE requesting ARCore exclusive camera lock
     if (AIDepthEngine.isEnabled()) AIDepthEngine.disable();
     stopCameraStream();
     DepthOcclusion.setInfernoMode('off');
@@ -560,6 +553,7 @@ export const WebXRStudio = (() => {
     STATE.arLocked = true;
     STATE.poseSoftLocked = false;
     placingMode = true;
+    STATE.xrPlacing = true;
     placedOnce = false;
     hitTestSource = null;
     hitTestRequested = false;
@@ -606,7 +600,6 @@ export const WebXRStudio = (() => {
       return false;
     }
 
-    // Bind WebXR raw camera-access for automatic ChArUco board recognition
     glBinding = null;
     hasCameraAccess = false;
     try {
@@ -654,7 +647,6 @@ export const WebXRStudio = (() => {
       const refSpace = renderer.xr.getReferenceSpace();
       const xrSession = renderer.xr.getSession();
 
-      // 1. Initialize Hit-Test source once (manual fallback)
       if (!hitTestRequested && xrSession && typeof xrSession.requestHitTestSource === 'function') {
         hitTestRequested = true;
         xrSession.requestReferenceSpace('viewer').then((viewerSpace) => {
@@ -666,7 +658,6 @@ export const WebXRStudio = (() => {
         });
       }
 
-      // 2. Update Hit-Test Reticle while awaiting Board or Manual Place
       if (placingMode && !boardLocked && hitTestSource && refSpace) {
         try {
           const hits = frame.getHitTestResults(hitTestSource);
@@ -689,14 +680,12 @@ export const WebXRStudio = (() => {
         } catch (_) {}
       }
 
-      // 3. ViewerPose -> Hardware Depth + ChArUco Board Recognition
       if (refSpace) {
         try {
           const viewerPose = frame.getViewerPose(refSpace);
           if (viewerPose && viewerPose.views && viewerPose.views.length > 0) {
             const primaryView = viewerPose.views[0];
 
-            // 3A. Stream Native 60 FPS Hardware Depth (strictly cpu-optimized)
             if (hasDepthFeature && xrSession?.depthUsage === 'cpu-optimized' && typeof frame.getDepthInformation === 'function') {
               const depthInfo = frame.getDepthInformation(primaryView);
               if (depthInfo) {
@@ -710,7 +699,6 @@ export const WebXRStudio = (() => {
               }
             }
 
-            // 3B. Auto-Recognize ChArUco Board via WebXR camera-access (~4 Hz until settled)
             if (scanningBoard && primaryView.camera) {
               tryScanCharucoInXR(primaryView, now);
             }
@@ -718,12 +706,10 @@ export const WebXRStudio = (() => {
         } catch (_) {}
       }
 
-      // 4. Animate Scene Objects
       try {
         if (typeof stepSceneObjects === 'function') stepSceneObjects(dt, now);
       } catch (_) {}
 
-      // 5. Sync Depth Pre-Pass Shader & Render
       const xrCam = renderer.xr.getCamera();
       const viewCam = (xrCam && xrCam.cameras && xrCam.cameras[0]) ? xrCam.cameras[0] : camera;
       DepthOcclusion.syncForWebXR(viewCam, camera);
@@ -734,8 +720,8 @@ export const WebXRStudio = (() => {
 
     toast(
       hasCameraAccess
-        ? '⚡ ARCore XR Ready! Point at your ChArUco board (or tap Manual Place).'
-        : '⚡ ARCore XR Active! Aim at table & tap Manual Place.',
+        ? 'ARCore XR Ready — point at your ChArUco board (or tap Place Here).'
+        : 'ARCore XR Active — aim at table & tap Place Here.',
       'ok'
     );
     return true;
@@ -752,6 +738,8 @@ export const WebXRStudio = (() => {
     hasCameraAccess = false;
     scanningBoard = false;
     boardLocked = false;
+    placingMode = false;
+    STATE.xrPlacing = false;
     reticle.visible = false;
 
     renderer.setAnimationLoop(null);
@@ -796,6 +784,7 @@ export const WebXRStudio = (() => {
     checkSupport,
     isSupported: () => supported,
     isActive: () => active,
+    isPlacing: () => placingMode,
     hasHardwareDepth: () => hasLiveDepth,
     isBoardLocked: () => boardLocked,
     start,
