@@ -182,10 +182,21 @@ function handleLocalBus(msg) {
   }
 }
 
+function boardConfigDiffers(remoteCfg, localCfg) {
+  if (!remoteCfg || !localCfg) return true;
+  return (
+    Math.abs((Number(remoteCfg.sheetW_mm) || 297) - (Number(localCfg.sheetW_mm) || 297)) > 0.05 ||
+    Math.abs((Number(remoteCfg.sheetH_mm) || 210) - (Number(localCfg.sheetH_mm) || 210)) > 0.05 ||
+    Math.abs((Number(remoteCfg.squareMM) || 40) - (Number(localCfg.squareMM) || 40)) > 0.05 ||
+    Math.abs((Number(remoteCfg.markerMM) || 30) - (Number(localCfg.markerMM) || 30)) > 0.05
+  );
+}
+
+// Host is always the single source of truth for board dimensions (immune to device clock skew!)
 function applyRemoteRoomData(d) {
-  if (d.boardConfig && (d.boardConfig.updatedAt || 0) > (STATE.boardConfig.updatedAt || 0)) {
+  if (d.boardConfig && boardConfigDiffers(d.boardConfig, STATE.boardConfig)) {
     applyBoardConfig(d.boardConfig, { broadcast: false });
-    toast('ChArUco Board updated by Host', 'ok');
+    toast(`Board synced: ${(STATE.boardConfig.sheetW_mm / 10).toFixed(1)}×${(STATE.boardConfig.sheetH_mm / 10).toFixed(1)} cm (${STATE.boardConfig.markerCount} markers)`, 'ok');
   }
   if (d.scanMap) {
     const sm = typeof d.scanMap === 'string' ? JSON.parse(d.scanMap) : d.scanMap;
@@ -273,6 +284,10 @@ async function joinViewerRoom() {
       const d = snap.data();
       STATE.roomCode = code;
       STATE.role = (d.hostDeviceId && d.hostDeviceId === STATE.deviceId) ? 'host' : 'viewer';
+      // Immediately apply Host's board dimensions & 3D objects before camera starts!
+      if (!isHost()) {
+        try { applyRemoteRoomData(d); } catch (_) {}
+      }
       subscribeRoom(code);
       toast(isHost() ? `Rejoined ${code} as Host` : `Joined ${code} as Viewer (${DEV_LABELS[STATE.viewerDevice]})`, 'ok');
     } catch (err) { toast('Join failed: ' + err.message, 'err'); return; }
@@ -454,7 +469,6 @@ async function toggleSpatialXRMode() {
 function mountHybridDepthUI() {
   ensureIOSSpatialBar();
 
-  // 1. Unified "⚡ Spatial XR" button right next to 3D / AR / VR mode switcher (works on Android AND iPhone!)
   const modeSeg = $('btn-mode-ar')?.parentElement;
   if (modeSeg && !$('btn-mode-xr')) {
     btnModeXR = document.createElement('button');
@@ -465,7 +479,6 @@ function mountHybridDepthUI() {
     modeSeg.appendChild(btnModeXR);
   }
 
-  // 2. Add Tier 2 "🧠 AI Depth" & "🔥 Inferno" quick buttons to Top HUD
   const rightHud = $('btn-overlay')?.parentElement;
   if (rightHud && !$('btn-ai-depth')) {
     btnTopDepth = document.createElement('button');
@@ -485,7 +498,6 @@ function mountHybridDepthUI() {
     rightHud.appendChild(btnTopInferno);
   }
 
-  // 3. Unified Path 3 Hybrid Depth & Spatial Studio Card in Tab 5 (#pane-spatial)
   const paneSpatial = $('pane-spatial');
   if (paneSpatial && !$('card-ai-depth')) {
     const card = document.createElement('div');
@@ -909,7 +921,6 @@ function animate(now) {
           const camLoc = STATE.smoothPos.clone().negate().applyQuaternion(STATE.smoothQuat.clone().invert());
           STATE.currentAzimuthDeg = (((Math.atan2(camLoc.x, camLoc.z) * 180) / Math.PI) + 360) % 360;
         } else if (now - STATE.lastLockTime > 320) {
-          // In iOS Spatial XR, smoothly hold the 3D scene via live 3-DoF Gyro when looking off-board!
           if (isIOSSpatialActive() && applyIOSGyroHold()) {
             STATE.arLocked = false;
             anchorGroup.position.copy(STATE.smoothPos);
