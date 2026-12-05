@@ -164,7 +164,7 @@ export function printExactBoard() {
 }
 
 /* =========================================================================
-   PURE-JS 6-DOF CHARUCO TRACKER (HOMOGRAPHY + ROI LOCK)
+   PURE-JS 6-DOF CHARUCO TRACKER (VIDEO + WEBXR RAW RGBA CAMERA FRAMES)
    ========================================================================= */
 function solveLin(A, b) {
   const n = b.length, M = A.map((r, i) => [...r, b[i]]);
@@ -251,15 +251,15 @@ class CharucoTracker {
     this.stk = new Int32Array(w * h);
     this.roi = null;
   }
-  scanRegion(rx, ry, rw, rh, fullW, fullH) {
-    const rgba = this.ctx.getImageData(rx, ry, rw, rh).data;
+  scanRGBA(rgba, rx, ry, rw, rh, fullW, fullH, flipY = false) {
     const { gray, integ, bin } = this, st = rw + 1;
     integ.fill(0, 0, st);
     for (let y = 0; y < rh; y++) {
-      let rs = 0, ro = y * rw, ir = (y + 1) * st, pr = y * st;
+      const srcY = flipY ? (rh - 1 - y) : y;
+      let rs = 0, ro = y * rw, srcRow = srcY * rw, ir = (y + 1) * st, pr = y * st;
       integ[ir] = 0;
       for (let x = 0; x < rw; x++) {
-        const p = (ro + x) * 4;
+        const p = (srcRow + x) * 4;
         const g = (77 * rgba[p] + 150 * rgba[p + 1] + 29 * rgba[p + 2]) >> 8;
         gray[ro + x] = g; rs += g;
         integ[ir + x + 1] = integ[pr + x + 1] + rs;
@@ -285,6 +285,18 @@ class CharucoTracker {
       }
     }
     return detected;
+  }
+  scanRegion(rx, ry, rw, rh, fullW, fullH) {
+    const rgba = this.ctx.getImageData(rx, ry, rw, rh).data;
+    return this.scanRGBA(rgba, rx, ry, rw, rh, fullW, fullH, false);
+  }
+  // Direct RGBA entry point for WebXR ARCore raw camera-access textures
+  processRGBA(rgba, W, H, fovDeg, { flipY = false, fxOverride = 0, fyOverride = 0 } = {}) {
+    if (!rgba || !W || !H) return { detected: [], pose: null, w: 0, h: 0, usedRoi: false, roi: null };
+    this.ensure(W, H);
+    const detected = this.scanRGBA(rgba, 0, 0, W, H, W, H, flipY);
+    const pose = detected.length ? this.estimatePose(detected, W, H, fovDeg, fxOverride, fyOverride) : null;
+    return { detected, pose, w: W, h: H, usedRoi: false, roi: null };
   }
   processFrame(video, fovDeg) {
     if (!video || video.readyState < 2 || !video.videoWidth) return { detected: [], pose: null, w: 0, h: 0, usedRoi: false, roi: null };
@@ -325,7 +337,7 @@ class CharucoTracker {
     const { bin, vis, stk } = this;
     vis.fill(0, 0, W * H);
     const quads = [], fullArea = fullW * fullH;
-    const minPx = Math.max(80, Math.floor(fullArea * 0.00028)), maxPx = Math.floor(fullArea * 0.22);
+    const minPx = Math.max(70, Math.floor(fullArea * 0.00025)), maxPx = Math.floor(fullArea * 0.24);
     for (let y = 2; y < H - 2; y += 2) {
       for (let x = 2; x < W - 2; x += 2) {
         const idx = y * W + x;
@@ -344,7 +356,7 @@ class CharucoTracker {
           if (cy > 0) chk(cur - W); if (cy < H - 1) chk(cur + W);
           if (edge && cnt < maxPx) bnd.push(cx, cy);
         }
-        if (cnt < minPx || cnt > maxPx || maxX - minX < 13 || maxY - minY < 13) continue;
+        if (cnt < minPx || cnt > maxPx || maxX - minX < 12 || maxY - minY < 12) continue;
         if (minX <= 1 || minY <= 1 || maxX >= W - 2 || maxY >= H - 2) continue;
         const q = this.fitQuad(bnd);
         if (q) quads.push(q);
@@ -372,10 +384,10 @@ class CharucoTracker {
     if (mp <= 0 || mn <= 0) return null;
     const pts = [[p0x, p0y], [p1x, p1y], [p2x, p2y], [p3x, p3y]];
     const sides = [0, 1, 2, 3].map((i) => Math.hypot(pts[(i + 1) % 4][0] - pts[i][0], pts[(i + 1) % 4][1] - pts[i][1]));
-    if (Math.min(...sides) < 13 || Math.max(...sides) / Math.min(...sides) > 3.2) return null;
+    if (Math.min(...sides) < 12 || Math.max(...sides) / Math.min(...sides) > 3.2) return null;
     let a2 = 0;
     for (let i = 0; i < 4; i++) a2 += pts[i][0] * pts[(i + 1) % 4][1] - pts[(i + 1) % 4][0] * pts[i][1];
-    if (Math.abs(a2) < 300) return null;
+    if (Math.abs(a2) < 260) return null;
     if (a2 < 0) [pts[1], pts[3]] = [pts[3], pts[1]];
     return pts;
   }
@@ -395,7 +407,7 @@ class CharucoTracker {
       cells[r * 6 + c] = mean;
       if (mean < minV) minV = mean; if (mean > maxV) maxV = mean;
     }
-    if (maxV - minV < 36) return null;
+    if (maxV - minV < 34) return null;
     const th = (minV + maxV) * 0.5;
     let bErr = 0;
     for (let r = 0; r < 6; r++) for (let c = 0; c < 6; c++) {
@@ -417,7 +429,7 @@ class CharucoTracker {
     const sh = (4 - bestRot) % 4;
     return { id: bestId, corners: [quad[sh], quad[(1 + sh) % 4], quad[(2 + sh) % 4], quad[(3 + sh) % 4]] };
   }
-  estimatePose(detected, W, H, fovDeg) {
+  estimatePose(detected, W, H, fovDeg, fxOverride = 0, fyOverride = 0) {
     const obj = [], img = [];
     for (const m of detected) {
       const bc = MARKER_CORNERS_M.get(m.id);
@@ -425,7 +437,9 @@ class CharucoTracker {
     }
     const Hom = obj.length >= 4 ? homDLT(obj, img) : null;
     if (!Hom) return null;
-    const fy = (H * 0.5) / Math.tan((fovDeg * Math.PI) / 360), fx = fy, cx = W * 0.5, cy = H * 0.5;
+    const fy = fyOverride > 10 ? fyOverride : (H * 0.5) / Math.tan((fovDeg * Math.PI) / 360);
+    const fx = fxOverride > 10 ? fxOverride : fy;
+    const cx = W * 0.5, cy = H * 0.5;
     const m1 = [(Hom[0] - cx * Hom[6]) / fx, (Hom[3] - cy * Hom[6]) / fy, Hom[6]];
     const m2 = [(Hom[1] - cx * Hom[7]) / fx, (Hom[4] - cy * Hom[7]) / fy, Hom[7]];
     const m3 = [(Hom[2] - cx * Hom[8]) / fx, (Hom[5] - cy * Hom[8]) / fy, Hom[8]];
