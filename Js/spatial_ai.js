@@ -16,41 +16,24 @@ const PAGE_TITLES = ['Controls', 'Quick Spawn', '3D Keyboard'];
 /* =========================================================================
    APPROVED TIMINGS, ZERO-PHANTOM-CLICK THRESHOLDS & GLASS DEFAULTS
    ========================================================================= */
-const NO_HAND_WATCHDOG_MS    = 120;   // Hard 120ms timeout -> immediate cursor/hover wipe
-const GESTURE_STABILITY_MS   = 180;   // 180ms continuous hold before any gesture starts charging
-const MODE_SWITCH_LOCKOUT_MS = 1000;  // 1.0s lockout after switching OBJECT <-> PANEL hands
+const NO_HAND_WATCHDOG_MS    = 120;
+const GESTURE_STABILITY_MS   = 180;
+const MODE_SWITCH_LOCKOUT_MS = 1000;
 
+const THUMBS_UP_HOLD_MS      = 1000;  // 1.00s 👍 Thumbs Up -> Start Host AI Voice + Greeting!
+const THUMBS_UP_COOLDOWN_MS  = 4000;  // 4.00s re-trigger lockout so it never spams
 const SUMMON_HOLD_MS         = 1400;  // 1.40s Open Palm -> Enter PANEL HANDS / Summon Panel
 const PARK_HOLD_MS           = 900;   // 0.90s Peace -> Park Panel in space & return to OBJECT HANDS
 const CLOSE_HOLD_MS          = 1100;  // 1.10s Fist -> Hide Panel & return to OBJECT HANDS
-const HOLD_GRACE_MS          = 220;   // Brief 1-2 frame flicker grace during intentional holds
+const HOLD_GRACE_MS          = 220;
 
-const BTN_CLICK_HOLD_MS      = 800;   // 0.80s deliberate Index Point click dwell
-const BTN_CLICK_GRACE_MS     = 110;   // Tiny hover jitter grace while still pointing
-const BTN_GLOBAL_COOLDOWN_MS = 850;   // 0.85s global post-click cooldown across ALL buttons
+const BTN_CLICK_HOLD_MS      = 800;
+const BTN_CLICK_GRACE_MS     = 110;
+const BTN_GLOBAL_COOLDOWN_MS = 850;
 
-const OPACITY_PRESETS        = [0.50, 0.62, 0.78]; // Balanced semi-transparent frosted glass
+const OPACITY_PRESETS        = [0.50, 0.62, 0.78];
 
-// Dual-Mode Hand Control State: 'OBJECT' | 'PANEL' (never both at once!)
 let activeHandMode = 'OBJECT';
-
-// Update Tab 5 Visual Gesture Guide to reflect Dual-Mode Hand Gestures
-(function syncGuideLabels() {
-  const setCard = (key, ico, title, desc) => {
-    const el = document.querySelector(`.gest-card[data-gest="${key}"]`);
-    if (el) el.innerHTML = `<div class="gest-ico">${ico}</div><div><b>${title}</b><div class="muted">${desc}</div></div>`;
-  };
-  setCard('PANEL_CLICK',  '☝️', 'Index Point Click (0.80s)', 'In PANEL mode: raise ONLY index finger to aim & hold 0.80s on one button (zero phantom clicks).');
-  setCard('PANEL_DRAG',   '👌', 'OK Pinch Grab & Place', 'In PANEL mode: touch thumb+index with 3 fingers fanned to place vertical panel anywhere in space.');
-  setCard('PANEL_RESIZE', '✌️', 'Peace: Park Panel (0.90s)', 'In PANEL mode: hold Peace 0.90s to keep panel parked in space & switch back to OBJECT hands.');
-  setCard('PANEL_DEPTH',  '✊', 'Fist: Close Panel (1.10s)', 'In PANEL mode: hold Fist 1.10s to hide AR Panel & return to OBJECT hands.');
-  setCard('PANEL_SWIPE',  '👋', 'Air Swipe Pages', 'In PANEL mode: quick horizontal flick flips Controls → Quick Spawn → 3D Keyboard.');
-  setCard('PANEL_SUMMON', '🖐️', 'Open Palm → Panel (1.40s)', 'In OBJECT mode: hold Open Palm 1.40s to summon/focus AR Panel in PANEL mode.');
-  setCard('PINCH',        '🤏', 'Pinch (Obj Move / 3D Rot)', 'In OBJECT mode: slides hologram on board (AR) or rotates in full 3D (3D View).');
-  setCard('FIST',         '✊', 'Fist (Obj Rot & Height)', 'In OBJECT mode: drag left/right to spin Y, up/down to lift Height Y (AR).');
-  setCard('PEACE',        '✌️', 'Peace / 2-Hand Scale', 'In OBJECT mode: move Peace up/down or spread 2-hand pinch to resize hologram.');
-  setCard('PALM',         '🖐️', 'Brief Palm Release', 'In OBJECT mode: quick open palm (<0.35s) releases grab; hold 1.40s switches to PANEL mode.');
-})();
 
 // Lightweight Procedural Web Audio Glass Tick + Android Haptic Pulse
 let audioCtx = null;
@@ -95,34 +78,27 @@ export const SpatialOS = (() => {
   const root = new THREE.Group();
   root.visible = false;
 
-  // Strict Space-Lock Parenting:
-  // - AR View / iOS Spatial XR / 3D View -> ALWAYS parented to `anchorGroup` (table/board world)
-  // - Android ARCore XR -> ALWAYS parented to `scene` (6-DoF ARCore world)
-  // NEVER falls back to camera space!
   let currentParent = anchorGroup;
   currentParent.add(root);
 
   const panelGroup = new THREE.Group();
   root.add(panelGroup);
 
-  // Compact Spatial Tablet Dimensions (28 cm x 18 cm -> comfortable gap on portrait phones!)
   const PANEL_W = 0.28;
   const PANEL_H = 0.182;
   const BAR_W = 0.275;
   const BAR_H = 0.038;
   const BAR_GAP = 0.011;
   const BAR_OFFSET_Y = -(PANEL_H * 0.5 + BAR_H * 0.5 + BAR_GAP);
-  const GROUND_CLEARANCE = 0.04; // Bottom of pill bar sits 4 cm above AR plane
-  const DEFAULT_CENTER_Y = GROUND_CLEARANCE + BAR_H + BAR_GAP + PANEL_H * 0.5; // ~0.180 m above plane
+  const GROUND_CLEARANCE = 0.04;
+  const DEFAULT_CENTER_Y = GROUND_CLEARANCE + BAR_H + BAR_GAP + PANEL_H * 0.5;
 
-  // Remembered permanent world/anchor coordinates (preserved across hide/re-open & mode switches!)
   const targetPos = new THREE.Vector3(0, DEFAULT_CENTER_Y, -0.18);
-  let targetYaw = 0; // Yaw-only rotation around plane normal +Y -> pitch = 0°, roll = 0° ALWAYS!
+  let targetYaw = 0;
   const targetQuat = new THREE.Quaternion();
   let targetScale = 1.0;
-  let placedParentType = null; // 'anchor' | 'xr' | null
+  let placedParentType = null;
 
-  // Main Glass Panel Canvas
   const cv = document.createElement('canvas');
   cv.width = 640;
   cv.height = 416;
@@ -131,38 +107,23 @@ export const SpatialOS = (() => {
   tex.colorSpace = THREE.SRGBColorSpace;
 
   const mainMat = new THREE.MeshBasicMaterial({
-    map: tex,
-    transparent: true,
-    depthWrite: false,
-    depthTest: true,
-    side: THREE.FrontSide
+    map: tex, transparent: true, depthWrite: false, depthTest: true, side: THREE.FrontSide
   });
   const mainMesh = new THREE.Mesh(new THREE.PlaneGeometry(PANEL_W, PANEL_H), mainMat);
   mainMesh.renderOrder = 20;
   mainMesh.userData.surface = 'main';
   panelGroup.add(mainMesh);
 
-  // Subtle Frosted Glass Backplate (when walking behind your world-locked panel)
   const backMat = new THREE.MeshBasicMaterial({
-    color: 0x0b1324,
-    transparent: true,
-    opacity: 0.46,
-    depthWrite: false,
-    depthTest: true,
-    side: THREE.BackSide
+    color: 0x0b1324, transparent: true, opacity: 0.46, depthWrite: false, depthTest: true, side: THREE.BackSide
   });
   const backMesh = new THREE.Mesh(new THREE.PlaneGeometry(PANEL_W, PANEL_H), backMat);
   backMesh.position.z = -0.002;
   backMesh.renderOrder = 19;
   panelGroup.add(backMesh);
 
-  // 3D Tactile Button Pop/Press Highlight (+4mm hover pop / -3mm press)
   const popMat = new THREE.MeshBasicMaterial({
-    color: 0x22d3ee,
-    transparent: true,
-    opacity: 0.16,
-    depthWrite: false,
-    depthTest: true
+    color: 0x22d3ee, transparent: true, opacity: 0.16, depthWrite: false, depthTest: true
   });
   const hoverPopMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.04), popMat);
   hoverPopMesh.visible = false;
@@ -171,7 +132,6 @@ export const SpatialOS = (() => {
   let currentPopZ = 0;
   let targetPopZ = 0;
 
-  // Dedicated Floating Bottom Control Pill Bar
   const barCv = document.createElement('canvas');
   barCv.width = 640;
   barCv.height = 88;
@@ -180,11 +140,7 @@ export const SpatialOS = (() => {
   barTex.colorSpace = THREE.SRGBColorSpace;
 
   const barMat = new THREE.MeshBasicMaterial({
-    map: barTex,
-    transparent: true,
-    depthWrite: false,
-    depthTest: true,
-    side: THREE.DoubleSide
+    map: barTex, transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide
   });
   const barMesh = new THREE.Mesh(new THREE.PlaneGeometry(BAR_W, BAR_H), barMat);
   barMesh.position.set(0, BAR_OFFSET_Y, 0.002);
@@ -192,25 +148,13 @@ export const SpatialOS = (() => {
   barMesh.userData.surface = 'bar';
   panelGroup.add(barMesh);
 
-  // Visual Grounded Anchor Stem + Soft Plane Contact Foot (reinforces strict 90° vertical plane lock!)
-  const stemMat = new THREE.MeshBasicMaterial({
-    color: 0x22d3ee,
-    transparent: true,
-    opacity: 0.42,
-    depthWrite: false
-  });
+  const stemMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.42, depthWrite: false });
   const anchorStem = new THREE.Mesh(new THREE.CylinderGeometry(0.0014, 0.0014, GROUND_CLEARANCE, 8), stemMat);
   anchorStem.position.set(0, BAR_OFFSET_Y - BAR_H * 0.5 - GROUND_CLEARANCE * 0.5, 0);
   anchorStem.renderOrder = 18;
   panelGroup.add(anchorStem);
 
-  const footMat = new THREE.MeshBasicMaterial({
-    color: 0x22d3ee,
-    transparent: true,
-    opacity: 0.55,
-    side: THREE.DoubleSide,
-    depthWrite: false
-  });
+  const footMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false });
   const anchorFoot = new THREE.Mesh(new THREE.RingGeometry(0.008, 0.014, 28).rotateX(-Math.PI / 2), footMat);
   anchorFoot.position.set(0, BAR_OFFSET_Y - BAR_H * 0.5 - GROUND_CLEARANCE + 0.0008, 0);
   anchorFoot.renderOrder = 18;
@@ -223,10 +167,9 @@ export const SpatialOS = (() => {
   let barButtons = [];
   const titlebarRect = { x: 16, y: 12, w: 452, h: 58 };
 
-  let opacityIdx = 1; // 62% default
+  let opacityIdx = 1;
   let moveMode = false;
 
-  // Strict Single-Button Hover, 0.80s Point Hold, 0.85s Cooldown & Release Latch
   let hoveredBtn = null;
   let hoveringTitlebar = false;
   let holdBtnId = null;
@@ -238,25 +181,15 @@ export const SpatialOS = (() => {
   let flashBtnId = null;
   let flashUntil = 0;
 
-  // Hand-Only Laser Cursor State (HARD 120ms NO-HAND WATCHDOG — ZERO PHANTOM CLICKS!)
   const cursor = {
-    visible: false,
-    surface: 'main',
-    x: 320, y: 208,
-    tx: 320, ty: 208,
-    dragging: false,
-    pointingActive: false,   // TRUE strictly when holding ☝️ Index Point in PANEL HANDS mode
-    lastValidHandTs: 0,      // Updated ONLY on fresh confident hand frames
-    lastDrawTs: 0,
-    dirty: true
+    visible: false, surface: 'main', x: 320, y: 208, tx: 320, ty: 208,
+    dragging: false, pointingActive: false, lastValidHandTs: 0, lastDrawTs: 0, dirty: true
   };
 
-  // Explicit Touchscreen Interaction State
   let touchDown = null;
   let touchDragPanel = false;
   let touchLastXY = { x: 0, y: 0 };
 
-  // Reusable Math Vectors (zero per-frame GC)
   const _upY = new THREE.Vector3(0, 1, 0);
   const _camPosW = new THREE.Vector3();
   const _camQuatW = new THREE.Quaternion();
@@ -272,9 +205,7 @@ export const SpatialOS = (() => {
 
   let lastAnimTickTs = 0;
 
-  function getGlassAlpha() {
-    return OPACITY_PRESETS[opacityIdx] || 0.62;
-  }
+  function getGlassAlpha() { return OPACITY_PRESETS[opacityIdx] || 0.62; }
 
   function roundRect(c, x, y, w, h, r) {
     c.beginPath();
@@ -284,35 +215,27 @@ export const SpatialOS = (() => {
     c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y); c.closePath();
   }
 
-  // Strictly enforces Space-Lock Parenting: ARCore XR -> `scene`; everything else -> `anchorGroup`!
   function syncWorldParent() {
     const isXR = STATE.mode === 'xr';
     const desiredParent = isXR ? scene : anchorGroup;
     const desiredType = isXR ? 'xr' : 'anchor';
-
     if (desiredParent !== currentParent) {
       currentParent.remove(root);
       desiredParent.add(root);
       currentParent = desiredParent;
-      // Only re-place when crossing between completely different coordinate worlds (Board <-> ARCore)
-      if (placedParentType !== desiredType) {
-        placedParentType = null;
-      }
+      if (placedParentType !== desiredType) placedParentType = null;
     }
     return desiredType;
   }
 
-  // Computes safe FOV-aware distance so panel always spans ~58% of horizontal screen width (never glued to camera!)
   function computeSafeViewingDistance(activeCam) {
     const vFovRad = THREE.MathUtils.degToRad(clamp(activeCam?.fov || 60, 35, 90));
     const aspect = clamp(activeCam?.aspect || (window.innerWidth / Math.max(1, window.innerHeight)), 0.42, 2.2);
     const hFovRad = 2 * Math.atan(Math.tan(vFovRad * 0.5) * aspect);
-    const desiredFrac = 0.58;
-    const distByWidth = ((PANEL_W * targetScale) / desiredFrac) / Math.max(0.25, 2 * Math.tan(hFovRad * 0.5));
+    const distByWidth = ((PANEL_W * targetScale) / 0.58) / Math.max(0.25, 2 * Math.tan(hFovRad * 0.5));
     return clamp(distByWidth, 0.78, 1.12);
   }
 
-  // One-Shot Strict 90° Vertical Plane Placement at a Safe Viewing Gap
   function placeInFrontOfViewer(silent = false) {
     const spaceType = syncWorldParent();
     const activeCam = getActiveRenderCam();
@@ -324,7 +247,6 @@ export const SpatialOS = (() => {
     const safeDist = computeSafeViewingDistance(activeCam);
 
     if (spaceType === 'xr') {
-      // Android ARCore 6-DoF World Space: place vertically (+Y gravity up) at safeDist ahead
       _camFwdW.set(0, 0, -1).applyQuaternion(_camQuatW);
       _camFwdW.y = 0;
       if (_camFwdW.lengthSq() < 1e-4) _camFwdW.set(0, 0, -1);
@@ -338,35 +260,27 @@ export const SpatialOS = (() => {
       );
       targetYaw = Math.atan2(_camPosW.x - targetPos.x, _camPosW.z - targetPos.z);
     } else {
-      // ChArUco Board / Table Local Space (`anchorGroup`, where board plane is Y = 0 and normal is strictly +Y!)
       if (STATE.mode === 'sim') {
-        // 3D View: stand cleanly upright on back edge of virtual ChArUco board facing viewer
         const backZ = -Math.max(0.14, (STATE.boardConfig.heightM || 0.21) * 0.58);
         targetPos.set(0, DEFAULT_CENTER_Y * targetScale, backZ);
         _camLocal.copy(_camPosW);
         anchorGroup.worldToLocal(_camLocal);
         targetYaw = Math.atan2(_camLocal.x - targetPos.x, _camLocal.z - targetPos.z);
       } else if (!STATE.arLocked && !STATE.hasSmoothPose) {
-        // Board not yet locked: park cleanly upright at the back edge of the ChArUco board
         const backZ = -Math.max(0.16, (STATE.boardConfig.heightM || 0.21) * 0.62);
         targetPos.set(0, DEFAULT_CENTER_Y * targetScale, backZ);
         targetYaw = 0;
       } else {
-        // Live Locked AR View / iOS Spatial XR:
-        // Project camera into board's local XZ plane & offset panel behind board center to guarantee safe viewing gap!
         _camLocal.copy(_camPosW);
         anchorGroup.worldToLocal(_camLocal);
 
         const panelY = DEFAULT_CENTER_Y * targetScale;
-        let dirX = _camLocal.x;
-        let dirZ = _camLocal.z;
+        let dirX = _camLocal.x, dirZ = _camLocal.z;
         const horizCamDist = Math.hypot(dirX, dirZ);
 
         if (horizCamDist > 0.05) {
-          dirX /= horizCamDist;
-          dirZ /= horizCamDist;
+          dirX /= horizCamDist; dirZ /= horizCamDist;
         } else {
-          // Camera directly overhead: use camera forward projected onto board XZ plane
           anchorGroup.getWorldQuaternion(_parentWorldQ);
           _invParentQ.copy(_parentWorldQ).invert();
           _camFwdW.set(0, 0, -1).applyQuaternion(_camQuatW);
@@ -378,15 +292,9 @@ export const SpatialOS = (() => {
 
         const dy = _camLocal.y - panelY;
         const targetHoriz = Math.sqrt(Math.max(0.06, safeDist * safeDist - dy * dy));
-        // Always stand behind center hologram (0.14m..0.52m) while guaranteeing comfortable gap from lens
         const offsetBehind = clamp(targetHoriz - horizCamDist, 0.14, 0.52);
 
-        targetPos.set(
-          -dirX * offsetBehind,
-          panelY,
-          -dirZ * offsetBehind
-        );
-        // Yaw-only facing camera -> strict 90° vertical to the ChArUco board plane (pitch = 0, roll = 0)!
+        targetPos.set(-dirX * offsetBehind, panelY, -dirZ * offsetBehind);
         targetYaw = Math.atan2(_camLocal.x - targetPos.x, _camLocal.z - targetPos.z);
       }
     }
@@ -402,7 +310,6 @@ export const SpatialOS = (() => {
     if (!silent) toast('AR Panel placed vertically in 3D space', 'ok');
   }
 
-  // Moves the panel smoothly in space (camera-relative horizontal & vertical) while staying STRICTLY 90° VERTICAL!
   function movePanelInSpace(dxMeters, dyMeters, dzMeters = 0) {
     syncWorldParent();
     const activeCam = getActiveRenderCam();
@@ -413,7 +320,6 @@ export const SpatialOS = (() => {
     currentParent.getWorldQuaternion(_parentWorldQ);
     _invParentQ.copy(_parentWorldQ).invert();
 
-    // Project camera right & forward cleanly onto the AR plane's local XZ axes
     _camRightW.set(1, 0, 0).applyQuaternion(_camQuatW);
     _camFwdW.set(0, 0, -1).applyQuaternion(_camQuatW);
     _camUpW.set(0, 1, 0).applyQuaternion(_camQuatW);
@@ -426,18 +332,15 @@ export const SpatialOS = (() => {
     _deltaLocal.copy(_deltaW).applyQuaternion(_invParentQ);
     targetPos.add(_deltaLocal);
 
-    // Keep panel safely above the table plane (never sinks below board y = 0!)
     const minY = (STATE.mode === 'xr')
       ? ((anchorGroup.visible ? anchorGroup.position.y : -1.5) + (GROUND_CLEARANCE + BAR_H + BAR_GAP + PANEL_H * 0.5) * targetScale)
       : (GROUND_CLEARANCE + BAR_H + BAR_GAP + PANEL_H * 0.5) * targetScale;
     targetPos.y = Math.max(minY, targetPos.y);
 
-    // Keep yaw gently facing the viewer while remaining strictly 90° vertical (pitch = 0, roll = 0)
     activeCam.getWorldPosition(_camPosW);
     _camLocal.copy(_camPosW);
     currentParent.worldToLocal(_camLocal);
-    const fx = _camLocal.x - targetPos.x;
-    const fz = _camLocal.z - targetPos.z;
+    const fx = _camLocal.x - targetPos.x, fz = _camLocal.z - targetPos.z;
     if (Math.hypot(fx, fz) > 0.08) {
       targetYaw = Math.atan2(fx, fz);
       targetQuat.setFromAxisAngle(_upY, targetYaw);
@@ -471,20 +374,14 @@ export const SpatialOS = (() => {
       ? clamp(holdElapsedMs / BTN_CLICK_HOLD_MS, 0, 1)
       : 0;
 
-    if (isFlashing) {
-      c.fillStyle = 'rgba(52, 211, 153, 0.94)';
-    } else if (b.danger) {
-      c.fillStyle = isHov ? 'rgba(244, 63, 94, 0.88)' : 'rgba(136, 19, 55, 0.78)';
-    } else if (b.primary || b.active) {
-      c.fillStyle = isHov ? 'rgba(34, 211, 238, 0.92)' : 'rgba(14, 116, 144, 0.86)';
-    } else {
-      c.fillStyle = isHov ? 'rgba(30, 58, 84, 0.92)' : 'rgba(18, 28, 46, 0.84)';
-    }
+    if (isFlashing) c.fillStyle = 'rgba(52, 211, 153, 0.94)';
+    else if (b.danger) c.fillStyle = isHov ? 'rgba(244, 63, 94, 0.88)' : 'rgba(136, 19, 55, 0.78)';
+    else if (b.primary || b.active) c.fillStyle = isHov ? 'rgba(34, 211, 238, 0.92)' : 'rgba(14, 116, 144, 0.86)';
+    else c.fillStyle = isHov ? 'rgba(30, 58, 84, 0.92)' : 'rgba(18, 28, 46, 0.84)';
 
     roundRect(c, b.x, b.y, b.w, b.h, b.r || 14);
     c.fill();
 
-    // Deliberate 0.80s Fill Bar (only when actively holding ☝️ Index Point!)
     if (holdProg > 0.01) {
       c.save();
       roundRect(c, b.x, b.y, b.w, b.h, b.r || 14);
@@ -496,11 +393,7 @@ export const SpatialOS = (() => {
       c.restore();
     }
 
-    c.strokeStyle = isFlashing
-      ? '#a7f3d0'
-      : isHov
-        ? '#67e8f9'
-        : (b.active ? 'rgba(52, 211, 153, 0.78)' : 'rgba(255, 255, 255, 0.22)');
+    c.strokeStyle = isFlashing ? '#a7f3d0' : isHov ? '#67e8f9' : (b.active ? 'rgba(52, 211, 153, 0.78)' : 'rgba(255, 255, 255, 0.22)');
     c.lineWidth = (isHov || isFlashing) ? 3 : 1.6;
     roundRect(c, b.x, b.y, b.w, b.h, b.r || 14);
     c.stroke();
@@ -516,7 +409,6 @@ export const SpatialOS = (() => {
   }
 
   function drawCursorOnCanvas(c, now) {
-    // Cursor is ONLY visible when a real hand is actively pointing (zero phantom cursors!)
     if (!cursor.visible || !cursor.pointingActive) return;
     const cx = cursor.x, cy = cursor.y;
     const inCooldown = now < globalCooldownUntil;
@@ -533,25 +425,17 @@ export const SpatialOS = (() => {
     c.beginPath(); c.arc(cx, cy, 24, 0, Math.PI * 2); c.fill();
 
     c.beginPath(); c.arc(cx, cy, 14, 0, Math.PI * 2);
-    c.strokeStyle = 'rgba(255,255,255,0.68)';
-    c.lineWidth = 2;
-    c.stroke();
+    c.strokeStyle = 'rgba(255,255,255,0.68)'; c.lineWidth = 2; c.stroke();
 
     if (holdProg > 0.02) {
       c.beginPath();
       c.arc(cx, cy, 14, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * holdProg);
-      c.strokeStyle = '#34d399';
-      c.lineWidth = 4.2;
-      c.lineCap = 'round';
-      c.stroke();
+      c.strokeStyle = '#34d399'; c.lineWidth = 4.2; c.lineCap = 'round'; c.stroke();
     }
 
     c.beginPath(); c.arc(cx, cy, 5.5, 0, Math.PI * 2);
-    c.fillStyle = accent;
-    c.fill();
-    c.strokeStyle = '#04131c';
-    c.lineWidth = 1.6;
-    c.stroke();
+    c.fillStyle = accent; c.fill();
+    c.strokeStyle = '#04131c'; c.lineWidth = 1.6; c.stroke();
     c.restore();
   }
 
@@ -561,7 +445,6 @@ export const SpatialOS = (() => {
     const sel = getSelectedObj();
     const isPanelHands = activeHandMode === 'PANEL';
 
-    /* ---- 1. MAIN SEMI-TRANSPARENT FROSTED GLASS PANEL ---- */
     mainButtons = [];
     ctx.clearRect(0, 0, cv.width, cv.height);
 
@@ -569,7 +452,6 @@ export const SpatialOS = (() => {
     roundRect(ctx, 4, 4, cv.width - 8, cv.height - 8, 24);
     ctx.fill();
 
-    // Soft glass top sheen
     const sheen = ctx.createLinearGradient(0, 4, 0, 150);
     sheen.addColorStop(0, 'rgba(255, 255, 255, 0.09)');
     sheen.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
@@ -578,14 +460,11 @@ export const SpatialOS = (() => {
     ctx.fill();
 
     const movingHi = moveMode || cursor.dragging;
-    ctx.strokeStyle = movingHi
-      ? 'rgba(52, 211, 153, 0.94)'
-      : (isPanelHands ? 'rgba(34, 211, 238, 0.72)' : 'rgba(148, 163, 184, 0.45)');
+    ctx.strokeStyle = movingHi ? 'rgba(52, 211, 153, 0.94)' : (isPanelHands ? 'rgba(34, 211, 238, 0.72)' : 'rgba(148, 163, 184, 0.45)');
     ctx.lineWidth = movingHi ? 4.2 : 2.8;
     roundRect(ctx, 4, 4, cv.width - 8, cv.height - 8, 24);
     ctx.stroke();
 
-    // Header strip showing active Dual-Mode Hand state
     ctx.fillStyle = movingHi ? 'rgba(16, 185, 129, 0.28)' : 'rgba(15, 23, 42, 0.56)';
     roundRect(ctx, titlebarRect.x, titlebarRect.y, titlebarRect.w, titlebarRect.h, 14);
     ctx.fill();
@@ -594,24 +473,18 @@ export const SpatialOS = (() => {
     ctx.textBaseline = 'middle';
     ctx.fillStyle = isPanelHands ? '#67e8f9' : '#fde68a';
     ctx.font = '700 17px Inter, sans-serif';
-    ctx.fillText(
-      `${isPanelHands ? 'PANEL HANDS' : 'PARKED (OBJ HANDS)'}  •  ${PAGE_TITLES[STATE.arPanelPage]}`,
-      28, 30
-    );
+    ctx.fillText(`${isPanelHands ? 'PANEL HANDS' : 'PARKED (OBJ HANDS)'}  •  ${PAGE_TITLES[STATE.arPanelPage]}`, 28, 30);
 
     ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
     ctx.font = '600 12.5px "JetBrains Mono", monospace';
     ctx.fillText(
-      movingHi
-        ? 'PLACING VERTICAL PANEL — Release to lock permanently'
-        : (sel ? `${sel.name}  |  ${sel.sc.toFixed(2)}x  |  ${Math.round(sel.ry)}°` : 'Locked 90° Vertical in Space'),
+      movingHi ? 'PLACING VERTICAL PANEL — Release to lock' : (sel ? `${sel.name}  |  ${sel.sc.toFixed(2)}x  |  ${Math.round(sel.ry)}°` : 'Locked 90° Vertical in Space'),
       28, 53
     );
 
     drawGlassButton(ctx, mainButtons, { id: 'pgPrev', label: '◀', x: 484, y: 17, w: 62, h: 48, fs: 18 }, 'main', now);
     drawGlassButton(ctx, mainButtons, { id: 'pgNext', label: '▶', x: 560, y: 17, w: 62, h: 48, fs: 18 }, 'main', now);
 
-    // Spacious Non-Overlapping Button Grids
     if (STATE.arPanelPage === 0) {
       [
         { id: 'rotL', label: '↺  Rot -30°', x: 24,  y: 92,  w: 186, h: 110, fs: 19 },
@@ -634,13 +507,9 @@ export const SpatialOS = (() => {
       ctx.fillStyle = 'rgba(5, 8, 17, 0.82)';
       roundRect(ctx, 22, 86, 466, 46, 12);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
-      ctx.fillStyle = '#f1f5f9';
-      ctx.font = '600 17px "JetBrains Mono", monospace';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1.4; ctx.stroke();
+      ctx.fillStyle = '#f1f5f9'; ctx.font = '600 17px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
       ctx.fillText((STATE.arTypedText || 'Type: red sphere, rocket...') + '|', 34, 109);
 
       drawGlassButton(ctx, mainButtons, { id: 'kb_go', label: 'Create', x: 502, y: 86, w: 116, h: 46, fs: 16, primary: true }, 'main', now);
@@ -660,7 +529,6 @@ export const SpatialOS = (() => {
       drawGlassButton(ctx, mainButtons, { id: 'k_CLR', label: 'CLEAR', x: 452, y: 326, w: 100, h: 44, fs: 15, r: 10, danger: true }, 'main', now);
     }
 
-    // Built-in 1-Line Gesture Legend
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = inCooldown ? '#34d399' : 'rgba(203, 213, 225, 0.88)';
@@ -669,15 +537,14 @@ export const SpatialOS = (() => {
       inCooldown
         ? '✓ Action Confirmed — Cooldown Active'
         : (isPanelHands
-          ? '☝️ Point Click (0.8s)  ·  👌 OK Move  ·  👋 Swipe  ·  ✌️ Park→Obj  ·  ✊ Close'
-          : 'Panel Parked in Space  ·  Hold 🖐️ Palm 1.4s to Control Panel Again'),
+          ? '☝️ Click · 👌 Move · 👋 Swipe · ✌️ Park · ✊ Close · 👍 Voice AI'
+          : 'Panel Parked · 🖐️ Palm 1.4s = Panel · 👍 Thumbs Up 1.0s = Voice AI'),
       cv.width * 0.5, 390
     );
 
     if (cursor.surface === 'main') drawCursorOnCanvas(ctx, now);
     tex.needsUpdate = true;
 
-    /* ---- 2. FLOATING BOTTOM CONTROL PILL BAR ---- */
     barButtons = [];
     barCtx.clearRect(0, 0, barCv.width, barCv.height);
 
@@ -727,7 +594,6 @@ export const SpatialOS = (() => {
     cursor.lastDrawTs = now;
   }
 
-  // Strict Single-Button Non-Overlapping Raycast
   function hitTestRayNDC(nx, ny) {
     if (!STATE.arScreenOn || !root.visible) return { btn: null, titlebar: false, hitSurface: null, px: 0, py: 0 };
     const activeCam = getActiveRenderCam();
@@ -737,9 +603,7 @@ export const SpatialOS = (() => {
     ptrNdc.set(nx, ny);
     raycaster.setFromCamera(ptrNdc, activeCam);
     const hits = raycaster.intersectObjects([mainMesh, barMesh], false);
-    if (!hits.length || !hits[0].uv) {
-      return { btn: null, titlebar: false, hitSurface: null, px: 0, py: 0 };
-    }
+    if (!hits.length || !hits[0].uv) return { btn: null, titlebar: false, hitSurface: null, px: 0, py: 0 };
 
     const h = hits[0];
     const surface = h.object.userData.surface;
@@ -751,15 +615,11 @@ export const SpatialOS = (() => {
     const list = isMain ? mainButtons : barButtons;
 
     const pad = 1;
-    let bestBtn = null;
-    let bestDist = Infinity;
+    let bestBtn = null, bestDist = Infinity;
     for (const b of list) {
       if (px >= b.x - pad && px <= b.x + b.w + pad && py >= b.y - pad && py <= b.y + b.h + pad) {
         const d = Math.hypot(px - (b.x + b.w * 0.5), py - (b.y + b.h * 0.5));
-        if (d < bestDist) {
-          bestDist = d;
-          bestBtn = b;
-        }
+        if (d < bestDist) { bestDist = d; bestBtn = b; }
       }
     }
     if (bestBtn) return { btn: bestBtn, titlebar: false, hitSurface: surface, px, py };
@@ -770,16 +630,12 @@ export const SpatialOS = (() => {
         return { btn: null, titlebar: true, hitSurface: 'main', px, py };
       }
     }
-
     return { btn: null, titlebar: false, hitSurface: surface, px, py };
   }
 
   function setPage(idx) {
     STATE.arPanelPage = ((idx % 3) + 3) % 3;
-    hoveredBtn = null;
-    holdBtnId = null;
-    holdElapsedMs = 0;
-    latchedBtnId = null;
+    hoveredBtn = null; holdBtnId = null; holdElapsedMs = 0; latchedBtnId = null;
     redraw(performance.now());
   }
 
@@ -801,11 +657,9 @@ export const SpatialOS = (() => {
     if (b.id === 'pgPrev') setPage(STATE.arPanelPage - 1);
     else if (b.id === 'pgNext') setPage(STATE.arPanelPage + 1);
     else if (b.id === 'bar_close') { toggleARScreen(); return true; }
-    else if (b.id === 'bar_hmode') {
-      setHandControlMode(activeHandMode === 'PANEL' ? 'OBJECT' : 'PANEL', true);
-    } else if (b.id === 'bar_place') {
-      placeInFrontOfViewer(false);
-    } else if (b.id === 'bar_move') {
+    else if (b.id === 'bar_hmode') setHandControlMode(activeHandMode === 'PANEL' ? 'OBJECT' : 'PANEL', true);
+    else if (b.id === 'bar_place') placeInFrontOfViewer(false);
+    else if (b.id === 'bar_move') {
       moveMode = !moveMode;
       toast(moveMode ? 'Drag screen to position vertical panel, tap Done Move to lock' : 'AR Panel locked in place', 'ok');
     } else if (b.id === 'bar_opacity') {
@@ -841,31 +695,23 @@ export const SpatialOS = (() => {
     return true;
   }
 
-  // Strictly gesture-gated aiming: ONLY called while hand holds ☝️ Index Point in PANEL HANDS mode!
   function aimWithIndexPoint(normX, normY, now) {
     cursor.lastValidHandTs = now;
     cursor.pointingActive = true;
     cursor.dragging = false;
 
-    const nx = normX * 2 - 1;
-    const ny = 1 - normY * 2;
+    const nx = normX * 2 - 1, ny = 1 - normY * 2;
     const hit = hitTestRayNDC(nx, ny);
 
     if (!hit.hitSurface) {
-      cursor.visible = false;
-      hoveringTitlebar = false;
+      cursor.visible = false; hoveringTitlebar = false;
       if (hoveredBtn) {
         if (!hoverMissSince) hoverMissSince = now;
         if (now - hoverMissSince > BTN_CLICK_GRACE_MS) {
-          hoveredBtn = null;
-          holdBtnId = null;
-          holdElapsedMs = 0;
-          latchedBtnId = null;
+          hoveredBtn = null; holdBtnId = null; holdElapsedMs = 0; latchedBtnId = null;
           cursor.dirty = true;
         }
-      } else {
-        latchedBtnId = null;
-      }
+      } else latchedBtnId = null;
       return;
     }
 
@@ -873,27 +719,19 @@ export const SpatialOS = (() => {
     const switchedSurface = cursor.surface !== hit.hitSurface || !cursor.visible;
     cursor.visible = true;
     cursor.surface = hit.hitSurface;
-    cursor.tx = hit.px;
-    cursor.ty = hit.py;
-    if (switchedSurface) {
-      cursor.x = hit.px;
-      cursor.y = hit.py;
-    }
+    cursor.tx = hit.px; cursor.ty = hit.py;
+    if (switchedSurface) { cursor.x = hit.px; cursor.y = hit.py; }
     hoveringTitlebar = hit.titlebar;
 
     const nextId = hit.btn ? hit.btn.id : null;
     const prevId = hoveredBtn ? hoveredBtn.id : null;
     if (nextId !== prevId) {
-      hoveredBtn = hit.btn;
-      holdBtnId = nextId;
-      holdElapsedMs = 0;
-      lastHoldTickTs = now;
+      hoveredBtn = hit.btn; holdBtnId = nextId; holdElapsedMs = 0; lastHoldTickTs = now;
       if (latchedBtnId && latchedBtnId !== nextId) latchedBtnId = null;
       cursor.dirty = true;
     }
   }
 
-  // Explicit Touchscreen Tap & Move-Mode Drag (still works cleanly anytime panel is visible)
   glCanvas.addEventListener('pointerdown', (e) => {
     if (!STATE.arScreenOn || !root.visible || !isHost()) return;
     const rect = glCanvas.getBoundingClientRect();
@@ -901,12 +739,7 @@ export const SpatialOS = (() => {
     const ny = -((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
     const hit = hitTestRayNDC(nx, ny);
 
-    touchDown = {
-      id: e.pointerId,
-      x: e.clientX,
-      y: e.clientY,
-      btnId: hit.btn?.id || null
-    };
+    touchDown = { id: e.pointerId, x: e.clientX, y: e.clientY, btnId: hit.btn?.id || null };
     touchLastXY = { x: e.clientX, y: e.clientY };
 
     if (moveMode || hit.titlebar) {
@@ -918,12 +751,9 @@ export const SpatialOS = (() => {
   glCanvas.addEventListener('pointermove', (e) => {
     if (!touchDown || touchDown.id !== e.pointerId) return;
     if (touchDragPanel && STATE.arScreenOn) {
-      const dx = e.clientX - touchLastXY.x;
-      const dy = e.clientY - touchLastXY.y;
+      const dx = e.clientX - touchLastXY.x, dy = e.clientY - touchLastXY.y;
       touchLastXY = { x: e.clientX, y: e.clientY };
-      if (Math.hypot(dx, dy) > 0.5) {
-        movePanelInSpace(dx * 0.0014, -dy * 0.0012, 0);
-      }
+      if (Math.hypot(dx, dy) > 0.5) movePanelInSpace(dx * 0.0014, -dy * 0.0012, 0);
     }
   });
 
@@ -936,7 +766,6 @@ export const SpatialOS = (() => {
       touchDragPanel = false;
       try { glCanvas.releasePointerCapture(e.pointerId); } catch (_) {}
     }
-
     if (moved < 14 && startBtnId && STATE.arScreenOn) {
       const rect = glCanvas.getBoundingClientRect();
       const nx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
@@ -945,24 +774,18 @@ export const SpatialOS = (() => {
       if (hit.btn && hit.btn.id === startBtnId) {
         hoveredBtn = hit.btn;
         triggerButton(hit.btn);
-        hoveredBtn = null;
-        latchedBtnId = null;
+        hoveredBtn = null; latchedBtnId = null;
       }
     }
   }
   glCanvas.addEventListener('pointerup', onTouchEnd);
   glCanvas.addEventListener('pointercancel', onTouchEnd);
 
-  // Per-Frame Watchdog + 0.80s Point-Hold Click Progression (ZERO Passive Gaze Auto-Clicking!)
   function updateGaze(now = performance.now()) {
     if (!STATE.arScreenOn || !root.visible) return;
     const spaceType = syncWorldParent();
-    if (placedParentType !== spaceType) {
-      placeInFrontOfViewer(true);
-    }
+    if (placedParentType !== spaceType) placeInFrontOfViewer(true);
 
-    // HARD 120ms NO-HAND WATCHDOG:
-    // If no fresh ☝️ Index Point frame arrived in the last 120ms, WIPE cursor, hover & timer immediately!
     if (!cursor.pointingActive || activeHandMode !== 'PANEL' || (now - cursor.lastValidHandTs) > NO_HAND_WATCHDOG_MS) {
       clearHoverAndCursor();
     }
@@ -977,13 +800,10 @@ export const SpatialOS = (() => {
       }
     }
 
-    // Strict 0.80s Hold Timer (ONLY runs while ☝️ Index Point is actively held on a button!)
     const inCooldown = now < globalCooldownUntil;
     if (cursor.pointingActive && hoveredBtn && !cursor.dragging && !moveMode && !inCooldown && latchedBtnId !== hoveredBtn.id) {
       if (holdBtnId !== hoveredBtn.id) {
-        holdBtnId = hoveredBtn.id;
-        holdElapsedMs = 0;
-        lastHoldTickTs = now;
+        holdBtnId = hoveredBtn.id; holdElapsedMs = 0; lastHoldTickTs = now;
       } else {
         const dtMs = clamp(now - (lastHoldTickTs || now), 0, 80);
         lastHoldTickTs = now;
@@ -998,15 +818,11 @@ export const SpatialOS = (() => {
         }
       }
     } else if (holdElapsedMs > 0) {
-      holdElapsedMs = 0;
-      lastHoldTickTs = now;
-      cursor.dirty = true;
+      holdElapsedMs = 0; lastHoldTickTs = now; cursor.dirty = true;
     }
 
     const animActive = now < flashUntil || now < globalCooldownUntil;
-    if ((cursor.dirty || animActive) && now - cursor.lastDrawTs >= 28) {
-      redraw(now);
-    }
+    if ((cursor.dirty || animActive) && now - cursor.lastDrawTs >= 28) redraw(now);
   }
 
   function updateSmooth(dt = 0.016) {
@@ -1016,9 +832,7 @@ export const SpatialOS = (() => {
     const k = clamp(dt * 12, 0.14, 0.30);
     panelGroup.position.lerp(targetPos, k);
     panelGroup.quaternion.slerp(targetQuat, k);
-    const nextS = panelGroup.scale.x + (targetScale - panelGroup.scale.x) * k;
-    panelGroup.scale.setScalar(nextS);
-
+    panelGroup.scale.setScalar(panelGroup.scale.x + (targetScale - panelGroup.scale.x) * k);
     currentPopZ += (targetPopZ - currentPopZ) * 0.28;
     hoverPopMesh.position.z = 0.002 + currentPopZ;
   }
@@ -1036,10 +850,7 @@ export const SpatialOS = (() => {
       root.visible = Boolean(on);
       if (on) {
         const spaceType = syncWorldParent();
-        // Keep the EXACT spot where the user placed it! Only auto-place on first open in this world.
-        if (placedParentType !== spaceType) {
-          placeInFrontOfViewer(true);
-        }
+        if (placedParentType !== spaceType) placeInFrontOfViewer(true);
         clearHoverAndCursor();
         redraw(performance.now());
       } else {
@@ -1050,20 +861,12 @@ export const SpatialOS = (() => {
     setPage,
     nextPage(dir = 1) { setPage(STATE.arPanelPage + dir); },
     toggleKeyboard() { setPage(STATE.arPanelPage === 2 ? 0 : 2); },
-    resetPanelTransform() {
-      targetScale = 1.0;
-      placeInFrontOfViewer(false);
-    },
+    resetPanelTransform() { targetScale = 1.0; placeInFrontOfViewer(false); },
     placeInFrontOfViewer,
     movePanelInSpace,
     aimWithIndexPoint,
     clearHoverAndCursor,
-    setDraggingVisual(on) {
-      if (cursor.dragging !== Boolean(on)) {
-        cursor.dragging = Boolean(on);
-        cursor.dirty = true;
-      }
-    },
+    setDraggingVisual(on) { if (cursor.dragging !== Boolean(on)) { cursor.dragging = Boolean(on); cursor.dirty = true; } },
     hasHoverButton: () => Boolean(hoveredBtn),
     getHoveredButtonLabel: () => hoveredBtn?.label || '',
     getHoverHoldProgress: () => clamp(holdElapsedMs / BTN_CLICK_HOLD_MS, 0, 1),
@@ -1120,7 +923,7 @@ hooks.updateGazeDotsUI = updateGazeDotsUI;
 hooks.toggleARScreen = toggleARScreen;
 
 /* =========================================================================
-   2. ORDERED DUAL-MODE HAND GESTURE ENGINE (OBJECT HANDS <-> PANEL HANDS)
+   2. ORDERED DUAL-MODE HAND GESTURE ENGINE + GLOBAL 👍 THUMBS UP VOICE WAKE
    ========================================================================= */
 const HAND_CONNS = [
   [0, 1], [1, 2], [2, 3], [3, 4],
@@ -1153,34 +956,29 @@ class HandGestureEngine {
     this.lm = null;
     this.lastTs = -1;
 
-    // 180ms Pose Stability Buffer (Hysteresis — stops transition flicker!)
     this.stableCand = 'IDLE';
     this.stableSince = 0;
     this.stablePose = 'IDLE';
 
-    // Mode-switch 1.0s lockout + release latch
     this.modeLockoutUntil = 0;
     this.waitReleasePose = null;
+    this.thumbsUpCooldownUntil = 0;
 
-    // Timed Hold Charge State (Open Palm 1.40s / Peace 0.90s / Fist 1.10s)
     this.holdKey = null;
     this.holdMs = 0;
     this.holdLastSeenTs = 0;
     this.holdLastTickTs = 0;
     this.chargeRing = { active: false, nx: 0.5, ny: 0.5, prog: 0, color: '#34d399', label: '' };
 
-    // 3D Object Manipulation Baselines (OBJECT HANDS mode)
     this.engaged = 'IDLE';
     this.ax = 0; this.ay = 0; this.ad = 0;
     this.sx = 0; this.sy = 0; this.sd = 0;
     this.prevSx = 0; this.prevSy = 0;
     this.startObj = null;
 
-    // AR Panel OK-Pinch Grab & Place State (PANEL HANDS mode)
     this.panelGrabbing = false;
     this.lastGrabPos = { x: 0, y: 0, palm: 0.12 };
 
-    // Air Swipe History (PANEL HANDS mode)
     this.swipeTrail = [];
     this.swipeCooldownUntil = 0;
   }
@@ -1194,27 +992,17 @@ class HandGestureEngine {
       const vision = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
       const fs = await vision.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
       const url = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
-      // Strict 0.72 confidence kills false hand ghosts on ChArUco squares & wood tables!
       const opts = {
-        runningMode: 'VIDEO',
-        numHands: 2,
-        minHandDetectionConfidence: 0.72,
-        minHandPresenceConfidence: 0.72,
-        minTrackingConfidence: 0.72
+        runningMode: 'VIDEO', numHands: 2,
+        minHandDetectionConfidence: 0.72, minHandPresenceConfidence: 0.72, minTrackingConfidence: 0.72
       };
       try {
-        this.lm = await vision.HandLandmarker.createFromOptions(fs, {
-          ...opts,
-          baseOptions: { modelAssetPath: url, delegate: 'GPU' }
-        });
+        this.lm = await vision.HandLandmarker.createFromOptions(fs, { ...opts, baseOptions: { modelAssetPath: url, delegate: 'GPU' } });
       } catch (_) {
-        this.lm = await vision.HandLandmarker.createFromOptions(fs, {
-          ...opts,
-          baseOptions: { modelAssetPath: url, delegate: 'CPU' }
-        });
+        this.lm = await vision.HandLandmarker.createFromOptions(fs, { ...opts, baseOptions: { modelAssetPath: url, delegate: 'CPU' } });
       }
       STATE.handLoading = false;
-      toast('Ordered Dual-Mode Hand Gestures Ready!', 'ok');
+      toast('Hand Gestures Ready — hold 👍 Thumbs Up to wake AI Voice!', 'ok');
       return true;
     } catch (_) {
       STATE.handLoading = false;
@@ -1251,24 +1039,20 @@ class HandGestureEngine {
 
   d2(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
 
-  // Strict Minimum Hand-Size Filter (blocks tiny ChArUco marker false positives)
   isRealHand(lm) {
     if (!lm || lm.length < 21) return false;
     let minX = 1, maxX = 0, minY = 1, maxY = 0;
     for (let i = 0; i < 21; i++) {
       const p = lm[i];
       if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return false;
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.y > maxY) maxY = p.y;
+      if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
     }
     const area = (maxX - minX) * (maxY - minY);
-    const palmSpan = this.d2(lm[0], lm[9]);
-    return palmSpan >= 0.055 && area >= 0.0045;
+    return this.d2(lm[0], lm[9]) >= 0.055 && area >= 0.0045;
   }
 
-  // Mutually Exclusive Finger Bitmask Classifier
+  // Mutually Exclusive Finger Bitmask Classifier (with dedicated 👍 THUMBS_UP)
   classify(lm) {
     const w = lm[0];
     const palmSize = Math.max(0.05, this.d2(w, lm[9]));
@@ -1286,41 +1070,46 @@ class HandGestureEngine {
 
     const base = {
       ix: lm[8].x, iy: lm[8].y,
+      tx: lm[4].x, ty: lm[4].y,
       px: lm[9].x, py: lm[9].y,
       cx: lm[9].x, cy: lm[9].y,
       palmSize, pinchRatio
     };
 
-    // 1. OK Pinch (thumb+index circle + middle/ring fanned out) vs Regular Pinch
+    // 1. OK Pinch vs Regular Pinch
     if (pinchRatio < 0.42) {
       const okFanned = (mE && rE) || (mE && pE) || (rE && pE);
-      return {
-        ...base,
-        g: okFanned ? 'OK_PINCH' : 'PINCH',
-        cx: (lm[4].x + lm[8].x) * 0.5,
-        cy: (lm[4].y + lm[8].y) * 0.5
-      };
+      return { ...base, g: okFanned ? 'OK_PINCH' : 'PINCH', cx: (lm[4].x + lm[8].x) * 0.5, cy: (lm[4].y + lm[8].y) * 0.5 };
     }
-    // 2. Open Palm: all 5 fingers clearly open
+    // 2. Open Palm
     if (iE && mE && rE && pE && tE && pinchRatio > 0.55) {
       return { ...base, g: 'OPEN_PALM' };
     }
-    // 3. Index Point: ONLY index finger straight up, middle+ring+pinky curled, not pinching
+    // 3. Index Point
     if (iE && mC && rC && pC && pinchRatio > 0.52) {
       return { ...base, g: 'INDEX_POINT', cx: lm[8].x, cy: lm[8].y };
     }
-    // 4. Peace (V-Sign): index + middle straight up, ring + pinky curled
+    // 4. Peace (V-Sign)
     if (iE && mE && rC && pC && pinchRatio > 0.50) {
       return { ...base, g: 'PEACE', cx: (lm[8].x + lm[12].x) * 0.5, cy: (lm[8].y + lm[12].y) * 0.5 };
     }
-    // 5. Closed Fist: all 4 fingers tightly curled
-    if (iC && mC && rC && pC) {
+    // 5. 👍 THUMBS UP (Strict upward thumb geometry + all 4 fingers curled -> distinct from FIST!)
+    if (iC && mC && rC && pC && pinchRatio > 0.50) {
+      const thumbUp = (
+        lm[4].y < lm[3].y - palmSize * 0.13 &&
+        lm[4].y < lm[2].y - palmSize * 0.24 &&
+        lm[4].y < lm[5].y - palmSize * 0.12 &&
+        this.d2(lm[4], lm[5]) > palmSize * 0.44
+      );
+      if (thumbUp) {
+        return { ...base, g: 'THUMBS_UP', cx: lm[4].x, cy: lm[4].y };
+      }
+      // 6. Closed Fist (4 fingers curled, thumb tucked down/sideways)
       return { ...base, g: 'FIST' };
     }
     return { ...base, g: 'IDLE' };
   }
 
-  // 180ms Pose Stability Filter (stops brief mid-transition finger shapes from misfiring)
   updateStablePose(rawPose, now) {
     if (rawPose === this.stablePose) {
       this.stableCand = rawPose;
@@ -1361,9 +1150,7 @@ class HandGestureEngine {
   }
 
   decayHoldIfStale(now) {
-    if (this.holdKey && (now - this.holdLastSeenTs) > HOLD_GRACE_MS) {
-      this.clearHold();
-    }
+    if (this.holdKey && (now - this.holdLastSeenTs) > HOLD_GRACE_MS) this.clearHold();
   }
 
   checkAirSwipe(rx, now) {
@@ -1391,10 +1178,7 @@ class HandGestureEngine {
     const cs = Math.max(cw / vw, ch / vh);
     const ox = (cw - vw * cs) * 0.5;
     const oy = (ch - vh * cs) * 0.5;
-    return {
-      x: clamp((nx * vw * cs + ox) / cw, 0, 1),
-      y: clamp((ny * vh * cs + oy) / ch, 0, 1)
-    };
+    return { x: clamp((nx * vw * cs + ox) / cw, 0, 1), y: clamp((ny * vh * cs + oy) / ch, 0, 1) };
   }
 
   run(video, now) {
@@ -1412,12 +1196,10 @@ class HandGestureEngine {
     let res;
     try { res = this.lm.detectForVideo(video, ts); } catch (_) { return; }
 
-    // Filter out tiny/noisy false detections on ChArUco squares & background
     const rawHands = res?.landmarks || [];
     const hands = rawHands.filter((lm) => this.isRealHand(lm));
     STATE.lastHandLandmarks = hands;
 
-    // Phase 1 Hand Occlusion Spheres
     if (STATE.handOcclOn && isARTrackingMode() && hands.length) {
       handOcclGroup.visible = true;
       const lm0 = hands[0], mir = STATE.facing === 'user', depth = 0.42;
@@ -1431,16 +1213,10 @@ class HandGestureEngine {
       handOcclGroup.visible = false;
     }
 
-    // HARD ZERO-HAND RESET (Zero Phantom Clicks!)
     if (!hands.length) {
-      this.stableCand = 'IDLE';
-      this.stablePose = 'IDLE';
-      this.engaged = 'IDLE';
-      this.startObj = null;
-      this.panelGrabbing = false;
-      this.waitReleasePose = null;
-      this.swipeTrail = [];
-      this.clearHold();
+      this.stableCand = 'IDLE'; this.stablePose = 'IDLE'; this.engaged = 'IDLE';
+      this.startObj = null; this.panelGrabbing = false; this.waitReleasePose = null;
+      this.swipeTrail = []; this.clearHold();
       STATE.poseSoftLocked = false;
       SpatialOS.clearHoverAndCursor();
       SpatialOS.setDraggingVisual(false);
@@ -1450,15 +1226,12 @@ class HandGestureEngine {
     }
     STATE.lastHandSeenTs = now;
 
-    // Auto-sync safety: if AR Panel is closed, hand mode must ALWAYS be OBJECT
-    if (!STATE.arScreenOn && activeHandMode === 'PANEL') {
-      setHandControlMode('OBJECT', false);
-    }
+    if (!STATE.arScreenOn && activeHandMode === 'PANEL') setHandControlMode('OBJECT', false);
 
     const mir = STATE.facing === 'user';
     const h0 = this.classify(hands[0]);
     let rawDet = h0.g, rx = h0.cx, ry = h0.cy, rd = 0, palmSize = h0.palmSize;
-    let tipX = h0.ix, tipY = h0.iy, palmX = h0.px, palmY = h0.py;
+    let tipX = h0.ix, tipY = h0.iy, palmX = h0.px, palmY = h0.py, thumbX = h0.tx, thumbY = h0.ty;
 
     if (hands.length >= 2) {
       const h1 = this.classify(hands[1]);
@@ -1473,20 +1246,16 @@ class HandGestureEngine {
         const chosen = h0.g !== 'IDLE' ? h0 : h1;
         rawDet = chosen.g; rx = chosen.cx; ry = chosen.cy; palmSize = chosen.palmSize;
         tipX = chosen.ix; tipY = chosen.iy; palmX = chosen.px; palmY = chosen.py;
+        thumbX = chosen.tx; thumbY = chosen.ty;
       }
     }
-    if (mir) { rx = 1 - rx; tipX = 1 - tipX; palmX = 1 - palmX; }
+    if (mir) { rx = 1 - rx; tipX = 1 - tipX; palmX = 1 - palmX; thumbX = 1 - thumbX; }
 
-    // 180ms Pose Stability Filter
     const pose = this.updateStablePose(rawDet, now);
 
-    // 1.0s Mode-Switch Lockout + Release Latch
     if (now < this.modeLockoutUntil) {
-      SpatialOS.clearHoverAndCursor();
-      SpatialOS.setDraggingVisual(false);
-      this.panelGrabbing = false;
-      this.engaged = 'IDLE';
-      this.clearHold();
+      SpatialOS.clearHoverAndCursor(); SpatialOS.setDraggingVisual(false);
+      this.panelGrabbing = false; this.engaged = 'IDLE'; this.clearHold();
       setGestHUD(activeHandMode === 'PANEL' ? '[PANEL] READY…' : '[OBJECT] READY…', 0, false);
       return;
     }
@@ -1500,18 +1269,51 @@ class HandGestureEngine {
     }
 
     /* =======================================================================
-       MODE B: 🪟 PANEL HANDS (3D OBJECTS COMPLETELY LOCKED OUT!)
+       GLOBAL HOST GESTURE: 👍 THUMBS UP (1.0s) -> WAKE AI VOICE + GREETING!
+       Works seamlessly in BOTH 🧊 OBJECT HANDS and 🪟 PANEL HANDS modes
+       ======================================================================= */
+    if (pose === 'THUMBS_UP') {
+      this.engaged = 'IDLE';
+      this.startObj = null;
+      this.panelGrabbing = false;
+      this.swipeTrail = [];
+      STATE.poseSoftLocked = false;
+      SpatialOS.clearHoverAndCursor();
+      SpatialOS.setDraggingVisual(false);
+      highlightGestureCard('THUMBS_UP');
+
+      if (window.isVoiceAIActive?.()) {
+        this.clearHold();
+        setGestHUD('👍 AI VOICE ALREADY LISTENING', 0, false);
+        return;
+      }
+      if (now < this.thumbsUpCooldownUntil) {
+        this.clearHold();
+        setGestHUD('👍 VOICE AI READY SOON…', 0, false);
+        return;
+      }
+
+      const fired = this.stepTimedHold('VOICE_WAKE', THUMBS_UP_HOLD_MS, thumbX, thumbY, '#22d3ee', '👍 START AI VOICE', now);
+      if (fired) {
+        playGlassClickFeedback(1180);
+        this.thumbsUpCooldownUntil = now + THUMBS_UP_COOLDOWN_MS;
+        this.waitReleasePose = 'THUMBS_UP';
+        window.startVoiceAIFromGesture?.();
+        setGestHUD('👍 AI VOICE STARTED!', 0, false);
+      }
+      return;
+    }
+
+    /* =======================================================================
+       MODE B: 🪟 PANEL HANDS (3D OBJECTS LOCKED OUT)
        ======================================================================= */
     if (activeHandMode === 'PANEL' && STATE.arScreenOn) {
       this.engaged = 'IDLE';
       this.startObj = null;
       STATE.poseSoftLocked = false;
 
-      // 1. ☝️ INDEX POINT -> Laser Cursor + Deliberate 0.80s Single-Button Click
       if (pose === 'INDEX_POINT') {
-        this.panelGrabbing = false;
-        this.swipeTrail = [];
-        this.clearHold();
+        this.panelGrabbing = false; this.swipeTrail = []; this.clearHold();
         SpatialOS.setDraggingVisual(false);
 
         const scrTip = this.camNormToScreenNorm(tipX, tipY);
@@ -1521,9 +1323,7 @@ class HandGestureEngine {
           const pct = Math.round(SpatialOS.getHoverHoldProgress() * 100);
           highlightGestureCard('PANEL_CLICK');
           setGestHUD(
-            SpatialOS.isInClickCooldown()
-              ? '[PANEL] COOLDOWN…'
-              : `[PANEL] ☝️ CLICKING: ${SpatialOS.getHoveredButtonLabel()}`,
+            SpatialOS.isInClickCooldown() ? '[PANEL] COOLDOWN…' : `[PANEL] ☝️ CLICKING: ${SpatialOS.getHoveredButtonLabel()}`,
             pct,
             !SpatialOS.isInClickCooldown() && !SpatialOS.isLatched()
           );
@@ -1534,13 +1334,10 @@ class HandGestureEngine {
         return;
       }
 
-      // Immediately hide laser cursor whenever hand is NOT in ☝️ Index Point!
       SpatialOS.clearHoverAndCursor();
 
-      // 2. 👌 OK PINCH -> Grab & Place Vertical Panel Anywhere in 3D Space (Sticks on Release!)
       if (pose === 'OK_PINCH') {
-        this.swipeTrail = [];
-        this.clearHold();
+        this.swipeTrail = []; this.clearHold();
         if (!this.panelGrabbing) {
           this.panelGrabbing = true;
           this.lastGrabPos = { x: palmX, y: palmY, palm: palmSize };
@@ -1563,7 +1360,6 @@ class HandGestureEngine {
         toast('AR Panel parked at new spot!', 'ok');
       }
 
-      // 3. 👋 AIR SWIPE (Open Palm horizontal flick) -> Switch Panel Page
       if (pose === 'OPEN_PALM') {
         this.clearHold();
         const dir = this.checkAirSwipe(palmX, now);
@@ -1581,7 +1377,6 @@ class HandGestureEngine {
       }
       this.swipeTrail = [];
 
-      // 4. ✌️ PEACE (Hold 0.90s) -> Park Panel in Space & Switch to 🧊 OBJECT HANDS!
       if (pose === 'PEACE') {
         highlightGestureCard('PANEL_RESIZE');
         const fired = this.stepTimedHold('PARK', PARK_HOLD_MS, palmX, palmY, '#fbbf24', '[PANEL] ✌️ PARK → OBJECT HANDS', now);
@@ -1594,7 +1389,6 @@ class HandGestureEngine {
         return;
       }
 
-      // 5. ✊ CLOSED FIST (Hold 1.10s) -> Hide/Close AR Panel & Switch to 🧊 OBJECT HANDS!
       if (pose === 'FIST') {
         highlightGestureCard('PANEL_DEPTH');
         const fired = this.stepTimedHold('CLOSE', CLOSE_HOLD_MS, palmX, palmY, '#fb7185', '[PANEL] ✊ CLOSE AR PANEL', now);
@@ -1610,38 +1404,29 @@ class HandGestureEngine {
       this.decayHoldIfStale(now);
       if (!this.chargeRing.active) {
         highlightGestureCard(null);
-        setGestHUD('[PANEL] ☝️ CLICK · 👌 MOVE · ✌️ PARK · ✊ CLOSE', 0, false);
+        setGestHUD('[PANEL] ☝️ CLICK · 👌 MOVE · ✌️ PARK · ✊ CLOSE · 👍 AI', 0, false);
       }
       return;
     }
 
     /* =======================================================================
-       MODE A: 🧊 OBJECT HANDS (AR PANEL BUTTONS COMPLETELY LOCKED OUT!)
+       MODE A: 🧊 OBJECT HANDS (AR PANEL LOCKED OUT)
        ======================================================================= */
     this.panelGrabbing = false;
     this.swipeTrail = [];
     SpatialOS.clearHoverAndCursor();
     SpatialOS.setDraggingVisual(false);
 
-    // 🖐️ OPEN PALM -> Brief (<0.35s) releases grab; Sustained (1.40s) enters 🪟 PANEL HANDS!
     if (pose === 'OPEN_PALM') {
-      this.engaged = 'IDLE';
-      this.startObj = null;
-      STATE.poseSoftLocked = false;
-
+      this.engaged = 'IDLE'; this.startObj = null; STATE.poseSoftLocked = false;
       if (this.holdKey !== 'SUMMON') {
-        this.holdKey = 'SUMMON';
-        this.holdMs = 0;
-        this.holdLastTickTs = now;
+        this.holdKey = 'SUMMON'; this.holdMs = 0; this.holdLastTickTs = now;
       }
       const dtMs = clamp(now - (this.holdLastTickTs || now), 0, 120);
-      this.holdLastTickTs = now;
-      this.holdLastSeenTs = now;
-      this.holdMs += dtMs;
+      this.holdLastTickTs = now; this.holdLastSeenTs = now; this.holdMs += dtMs;
 
       if (this.holdMs > 320) {
-        const eff = this.holdMs - 320;
-        const need = SUMMON_HOLD_MS - 320;
+        const eff = this.holdMs - 320, need = SUMMON_HOLD_MS - 320;
         const prog = clamp(eff / need, 0, 1);
         const rem = Math.max(0, (SUMMON_HOLD_MS - this.holdMs) / 1000).toFixed(1);
         const lbl = STATE.arScreenOn ? '[OBJECT] 🖐️ FOCUS PANEL HANDS' : '[OBJECT] 🖐️ SUMMON AR PANEL';
@@ -1652,11 +1437,8 @@ class HandGestureEngine {
         if (this.holdMs >= SUMMON_HOLD_MS) {
           this.clearHold();
           playGlassClickFeedback(1050);
-          if (!STATE.arScreenOn) {
-            toggleARScreen(); // Automatically enters PANEL HANDS at remembered or safe upright spot
-          } else {
-            setHandControlMode('PANEL', true);
-          }
+          if (!STATE.arScreenOn) toggleARScreen();
+          else setHandControlMode('PANEL', true);
           this.modeLockoutUntil = now + MODE_SWITCH_LOCKOUT_MS;
           this.waitReleasePose = 'OPEN_PALM';
         }
@@ -1671,30 +1453,24 @@ class HandGestureEngine {
 
     const sel = getSelectedObj();
     if (!sel) {
-      setGestHUD('[OBJECT] NO 3D OBJECT SELECTED', 0, false);
+      setGestHUD('[OBJECT] NO 3D OBJECT — HOLD 👍 FOR VOICE AI', 0, false);
       return;
     }
 
-    // Map OK_PINCH identically to PINCH in OBJECT mode for smooth ergonomic grabbing
     const objGesture = (pose === 'OK_PINCH') ? 'PINCH' : pose;
 
     if (objGesture === 'IDLE' || objGesture === 'INDEX_POINT') {
-      if (this.engaged !== 'IDLE') {
-        this.engaged = 'IDLE';
-        this.startObj = null;
-        STATE.poseSoftLocked = false;
-      }
+      if (this.engaged !== 'IDLE') { this.engaged = 'IDLE'; this.startObj = null; STATE.poseSoftLocked = false; }
       highlightGestureCard(null);
       setGestHUD(
         STATE.mode === 'sim'
-          ? '[OBJECT] 🤏 ROT · ✌️ SCALE · ✊ MOVE · 🖐️ PANEL'
-          : '[OBJECT] 🤏 MOVE · ✊ ROT/H · ✌️ SCALE · 🖐️ PANEL',
+          ? '[OBJECT] 🤏 ROT · ✌️ SCALE · ✊ MOVE · 👍 AI VOICE'
+          : '[OBJECT] 🤏 MOVE · ✊ ROT/H · ✌️ SCALE · 👍 AI VOICE',
         0, false
       );
       return;
     }
 
-    // Engage Object Gesture (already passed 180ms stability filter!)
     if (objGesture !== this.engaged) {
       this.engaged = objGesture;
       this.ax = rx; this.ay = ry; this.ad = Math.max(0.05, rd);
@@ -1708,10 +1484,8 @@ class HandGestureEngine {
     this.sx += (rx - this.sx) * 0.36;
     this.sy += (ry - this.sy) * 0.36;
     if (rd > 0) this.sd += (rd - this.sd) * 0.36;
-    const stepX = this.sx - this.prevSx;
-    const stepY = this.sy - this.prevSy;
-    this.prevSx = this.sx;
-    this.prevSy = this.sy;
+    const stepX = this.sx - this.prevSx, stepY = this.sy - this.prevSy;
+    this.prevSx = this.sx; this.prevSy = this.sy;
 
     const dx = this.sx - this.ax, dy = this.sy - this.ay, s0 = this.startObj;
     let chg = false;
@@ -1783,6 +1557,9 @@ export async function toggleGestures() {
     updateHandAIUI();
     return;
   }
+
+  // Silently unlock mobile speechSynthesis inside user click so 👍 Thumbs Up greeting plays smoothly!
+  window.unlockVoiceAudio?.();
 
   if (STATE.mode === 'sim') {
     STATE.facing = 'user';
@@ -1880,7 +1657,8 @@ export function drawOverlay2D() {
 function drawSkeletons(mapNorm, alpha) {
   const isPanel = activeHandMode === 'PANEL';
   const busy = handEngine.engaged !== 'IDLE' || handEngine.panelGrabbing;
-  const col = busy ? '#34d399' : (isPanel ? '#38bdf8' : '#22d3ee');
+  const thumbs = handEngine.stablePose === 'THUMBS_UP';
+  const col = thumbs ? '#38bdf8' : (busy ? '#34d399' : (isPanel ? '#38bdf8' : '#22d3ee'));
   const pointing = isPanel && handEngine.stablePose === 'INDEX_POINT';
 
   STATE.lastHandLandmarks.forEach((lm) => {
@@ -1894,8 +1672,9 @@ function drawSkeletons(mapNorm, alpha) {
     [0, 4, 8, 12, 16, 20].forEach((i) => {
       const [px, py] = mapNorm(lm[i].x, lm[i].y);
       const isPointTip = i === 8 && pointing;
-      ovCtx.beginPath(); ovCtx.arc(px, py, isPointTip ? 7.5 : (i === 4 || i === 8) ? 5 : 3.8, 0, Math.PI * 2);
-      ovCtx.fillStyle = isPointTip ? '#34d399' : (i === 4 || i === 8) ? '#ffffff' : col;
+      const isThumbTip = i === 4 && thumbs;
+      ovCtx.beginPath(); ovCtx.arc(px, py, (isPointTip || isThumbTip) ? 7.5 : (i === 4 || i === 8) ? 5 : 3.8, 0, Math.PI * 2);
+      ovCtx.fillStyle = (isPointTip || isThumbTip) ? '#34d399' : (i === 4 || i === 8) ? '#ffffff' : col;
       ovCtx.fill();
       ovCtx.strokeStyle = '#060a14'; ovCtx.lineWidth = 1.5; ovCtx.stroke();
     });
