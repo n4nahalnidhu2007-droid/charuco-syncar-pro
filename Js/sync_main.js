@@ -27,11 +27,11 @@ import {
 import { DepthOcclusion } from './depth_occlusion.js';
 import { AIDepthEngine } from './ai_depth.js';
 import { WebXRStudio } from './webxr.js';
+import { VoiceAI } from './voice_ai.js';
 
 MODE_NAMES.xr = 'ARCore XR';
 MODE_NAMES.ios_xr = 'Spatial XR';
 
-// Preserves inline SVG icons inside buttons when updating their text label
 function setBtnLabel(el, text) {
   if (!el) return;
   const lbl = el.querySelector('.lbl');
@@ -245,7 +245,6 @@ async function renderQRCodeInto(container, url, sizePx = 196) {
       return;
     } catch (_) {}
   }
-  // Clean image fallback if ESM CDN is unreachable
   const img = document.createElement('img');
   img.src = `https://api.qrserver.com/v1/create-qr-code/?size=${sizePx}x${sizePx}&margin=6&data=${encodeURIComponent(url)}`;
   img.alt = 'Room QR Code';
@@ -258,7 +257,6 @@ async function renderQRCodeInto(container, url, sizePx = 196) {
 }
 
 function ensureQRInviteUI() {
-  // 1. Add "QR Code" button + collapsible inline QR card in Sync Room tab
   const copyLinkBtn = $('btn-copy-link');
   const syncActionsRow = copyLinkBtn?.parentElement;
   if (syncActionsRow && !$('btn-show-qr')) {
@@ -289,7 +287,6 @@ function ensureQRInviteUI() {
     $('btn-qr-enlarge')?.addEventListener('click', openQRInviteModal);
   }
 
-  // 2. Fullscreen Dark-Glass QR Modal for effortless arm's-length scanning
   if (!qrModalEl) {
     qrModalEl = document.createElement('div');
     qrModalEl.id = 'qr-invite-modal';
@@ -355,7 +352,6 @@ function renderRejoinLastRoomBar() {
   const old = $('lobby-rejoin-bar');
   if (old) old.remove();
 
-  // Don't distract if the user just scanned a fresh ?room= QR invite link
   const urlRoom = new URLSearchParams(window.location.search).get('room');
   const rec = getValidLastRoom();
   if (!rec || (urlRoom && urlRoom.trim().toUpperCase() !== rec.code)) return;
@@ -491,6 +487,7 @@ function applyRoleAndDeviceUI() {
 
   if (viewer) {
     STATE.gesturesOn = false; STATE.arScreenOn = false; STATE.simDragMode = 'orbit';
+    VoiceAI.stop();
     SpatialOS.setVisible(false);
     controls.enabled = (STATE.mode === 'sim');
     window.selectDrawerTab('board');
@@ -561,7 +558,6 @@ function boardConfigDiffers(remoteCfg, localCfg) {
   );
 }
 
-// Host is always the single source of truth for board dimensions (immune to device clock skew!)
 function applyRemoteRoomData(d, { silentBoardToast = false } = {}) {
   if (d.boardConfig && boardConfigDiffers(d.boardConfig, STATE.boardConfig)) {
     applyBoardConfig(d.boardConfig, { broadcast: false });
@@ -693,6 +689,7 @@ function cleanupPresence() {
 }
 
 async function leaveRoomToLobby() {
+  VoiceAI.stop();
   if (WebXRStudio.isActive()) {
     STATE.mode = 'sim';
     await WebXRStudio.stop();
@@ -877,6 +874,9 @@ function safeToggleARScreen() {
   updateToolsIndicator();
 }
 
+hooks.toggleOverlay = safeToggleOverlay;
+hooks.toggleGravity = safeToggleGravity;
+
 function mountHybridDepthUI() {
   ensureIOSSpatialBar();
   ensureQRInviteUI();
@@ -1037,7 +1037,6 @@ Object.assign(window.AR_ACTIONS, {
   toggleARScreen: safeToggleARScreen
 });
 
-// Persist Device Name & Viewer Device selection as user interacts in Lobby
 bind('inp-lobby-name', 'change', () => readDeviceName());
 document.querySelectorAll('#lobby-dev-grid .dev-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -1256,7 +1255,6 @@ function animate(now) {
     if ($('badge-diag')) $('badge-diag').textContent = `Markers: ${STATE.markerCount}`;
   }
 
-  // 1. Camera / AR Tracking / iOS Gyro Off-Board Hold / Hand AI / Depth Anything V2
   if (STATE.mode === 'sim') {
     controls.update();
     STATE.currentAzimuthDeg = (((Math.atan2(camera.position.x, camera.position.z) * 180) / Math.PI) + 360) % 360;
@@ -1323,21 +1321,17 @@ function animate(now) {
     }
   }
 
-  // 2. 360° Scan Update
   STATE.currentSectorIdx = Math.floor(STATE.currentAzimuthDeg / 45) % 8;
   if (STATE.scanActive && isHost() && (STATE.mode === 'sim' || STATE.arLocked)) captureScanSector();
   if (frameIdx % 6 === 0 && $('pane-scan')?.classList.contains('active')) renderRadarSVG();
 
-  // 3. Animate Scene Objects
   stepSceneObjects(dt, now);
 
-  // 4. Spatial AR Panels Cursor & Smooth Damping
   try {
     SpatialOS.updateGaze(now);
     SpatialOS.updateSmooth(dt);
   } catch (_) {}
 
-  // 5. Render Mono or Side-by-Side AR-Passthrough Stereo VR (With Shared Z-Buffer Occlusion)
   try {
     if (STATE.mode === 'vr') {
       const sw = window.innerWidth, sh = window.innerHeight, hw = Math.floor(sw * 0.5);
@@ -1372,6 +1366,7 @@ function bootApp() {
     if ($('inp-lobby-name')) $('inp-lobby-name').value = STATE.deviceName;
     if ($('lobby-dev-id-tag')) $('lobby-dev-id-tag').textContent = `ID: ${STATE.deviceId.slice(-6).toUpperCase()}`;
     mountHybridDepthUI();
+    VoiceAI.init();
     onResize();
     applyBoardConfig(STATE.boardConfig, { broadcast: false });
     addSceneObject({ name: 'Gyro-Core', kind: 'preset', modelId: 'gyro', color: '#22d3ee' }, true);
