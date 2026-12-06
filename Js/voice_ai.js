@@ -15,7 +15,7 @@ import { SpatialOS, toggleARScreen } from './spatial_ai.js';
 import { DepthOcclusion } from './depth_occlusion.js';
 import { AIDepthEngine } from './ai_depth.js';
 
-const VOICE_PREFS_KEY = 'spacialsync_voice_prefs_v4';
+const VOICE_PREFS_KEY = 'spacialsync_voice_prefs_v5';
 const GEMINI_KEY_STORAGE = 'spacialsync_gemini_key_v1';
 const GEMINI_MODEL_CACHE_KEY = 'spacialsync_gemini_model_v2';
 
@@ -30,6 +30,8 @@ const SHORT_CMD_PAUSE_MS = 650;
 const SENTENCE_PAUSE_MS = 1100;
 const IDLE_CONVO_TIMEOUT_MS = 60000;
 const SINGLE_TURN_SILENCE_MS = 7000;
+const MIN_MIC_START_GAP_MS = 280;
+const MAX_EMPTY_FOLLOWUP_CYCLES = 3;
 
 const GREETINGS = [
   'SpacialSync AI ready. How can I help?',
@@ -137,17 +139,15 @@ function getActiveCam() {
 }
 
 /* =========================================================================
-   TRANSPARENT 3D FLOATING VOICE CHAT (3D, AR, VR, XR + VIEWER SYNC)
-   - Zero buttons, zero raycasts, non-intrusive upper-right peripheral float
-   - Displays ONLY the Last exchange + Ongoing live speech / AI reply
+   TRANSPARENT 3D FLOATING VOICE CHAT (OPTIONAL, NON-BLOCKING, 4 FPS THROTTLED)
    ========================================================================= */
 const VoiceChat3D = (() => {
   const group = new THREE.Group();
   group.visible = false;
   scene.add(group);
 
-  const CV_W = 640;
-  const CV_H = 236;
+  const CV_W = 512;
+  const CV_H = 192;
   const CARD_ASPECT = CV_W / CV_H;
 
   const cv = document.createElement('canvas');
@@ -160,25 +160,25 @@ const VoiceChat3D = (() => {
   const mat = new THREE.MeshBasicMaterial({
     map: tex,
     transparent: true,
-    opacity: 0.92,
+    opacity: 0.68,
     depthWrite: false,
-    depthTest: false,
+    depthTest: true,
     side: THREE.DoubleSide
   });
 
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1 / CARD_ASPECT), mat);
-  mesh.renderOrder = 45;
+  mesh.renderOrder = 35;
   mesh.frustumCulled = false;
-  mesh.raycast = () => {}; // Strictly non-interactive — never steals taps or hand grabs!
+  mesh.raycast = () => {};
   group.add(mesh);
 
   const hud = {
-    hostVisible: true,    // Host's shared ON/OFF toggle
-    viewerLocalOn: true,  // Viewer's local ON/OFF override
-    status: 'idle',       // 'idle' | 'listening' | 'thinking' | 'speaking'
+    hostVisible: false,   // Off by default so AR viewport stays completely clear; 1-tap toggle ON
+    viewerLocalOn: false,
+    status: 'idle',
     lastUser: '',
     lastAi: '',
-    liveRole: 'ai',       // 'user' | 'ai'
+    liveRole: 'ai',
     liveText: '',
     hostName: 'Host',
     ts: 0
@@ -194,7 +194,7 @@ const VoiceChat3D = (() => {
   const _tPos = new THREE.Vector3();
   const _tQuat = new THREE.Quaternion();
   const _localOff = new THREE.Vector3();
-  const _tiltQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.06, -0.14, 0, 'YXZ'));
+  const _tiltQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.05, -0.14, 0, 'YXZ'));
 
   function roundRect(x, y, w, h, r) {
     ctx.beginPath();
@@ -239,75 +239,60 @@ const VoiceChat3D = (() => {
     const m = statusMeta(hud.status);
     ctx.clearRect(0, 0, CV_W, CV_H);
 
-    // Ultra-clean semi-transparent frosted glass card (non-blocking)
     ctx.fillStyle = m.bg;
-    roundRect(4, 4, CV_W - 8, CV_H - 8, 26);
+    roundRect(4, 4, CV_W - 8, CV_H - 8, 22);
     ctx.fill();
 
-    // Soft glass highlight sheen
-    const grad = ctx.createLinearGradient(0, 4, 0, 100);
-    grad.addColorStop(0, 'rgba(255, 255, 255, 0.11)');
-    grad.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
-    ctx.fillStyle = grad;
-    roundRect(4, 4, CV_W - 8, 96, 26);
-    ctx.fill();
-
-    // Status-colored glowing rim
     ctx.strokeStyle = m.border;
-    ctx.lineWidth = 3;
-    roundRect(4, 4, CV_W - 8, CV_H - 8, 26);
+    ctx.lineWidth = 2.5;
+    roundRect(4, 4, CV_W - 8, CV_H - 8, 22);
     ctx.stroke();
 
-    // Header Row: Live Status Dot + Label
     ctx.beginPath();
-    ctx.arc(28, 30, 6.5, 0, Math.PI * 2);
+    ctx.arc(24, 25, 5.5, 0, Math.PI * 2);
     ctx.fillStyle = m.dot;
     ctx.fill();
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#e2e8f0';
-    ctx.font = '700 17px "JetBrains Mono", monospace';
-    ctx.fillText(`SPACIALSYNC AI  •  ${m.label}`, 44, 30);
+    ctx.font = '700 14px "JetBrains Mono", monospace';
+    ctx.fillText(`SPACIALSYNC AI  •  ${m.label}`, 38, 25);
 
-    // Subtle divider
     ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
-    ctx.fillRect(20, 50, CV_W - 40, 1.5);
+    ctx.fillRect(16, 42, CV_W - 32, 1.5);
 
-    // SLOT 1 (TOP): LAST CONVERSATION (softly faded)
     const hasLast = Boolean(hud.lastUser || hud.lastAi);
-    ctx.font = '500 16px Inter, sans-serif';
+    ctx.font = '500 13.5px Inter, sans-serif';
     if (hasLast) {
-      let y1 = 72;
+      let y1 = 60;
       if (hud.lastUser) {
         ctx.fillStyle = 'rgba(148, 163, 184, 0.88)';
-        const uLines = wrapLines(`Last: "${hud.lastUser}"`, CV_W - 44, 1);
-        ctx.fillText(uLines[0] || '', 22, y1);
-        y1 += 24;
+        const uLines = wrapLines(`Last: "${hud.lastUser}"`, CV_W - 36, 1);
+        ctx.fillText(uLines[0] || '', 18, y1);
+        y1 += 20;
       }
       if (hud.lastAi) {
         ctx.fillStyle = 'rgba(203, 213, 225, 0.82)';
-        const aLines = wrapLines(`AI: ${hud.lastAi}`, CV_W - 44, 1);
-        ctx.fillText(aLines[0] || '', 22, y1);
+        const aLines = wrapLines(`AI: ${hud.lastAi}`, CV_W - 36, 1);
+        ctx.fillText(aLines[0] || '', 18, y1);
       }
     } else {
       ctx.fillStyle = 'rgba(148, 163, 184, 0.65)';
-      ctx.fillText('Previous: Ready for conversation', 22, 82);
+      ctx.fillText('Previous: Ready for conversation', 18, 68);
     }
 
-    // Soft slot separator
     ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
-    ctx.fillRect(20, 114, CV_W - 40, 1.5);
+    ctx.fillRect(16, 94, CV_W - 32, 1.5);
 
-    // SLOT 2 (BOTTOM): ONGOING LIVE CONVERSATION (crisp high-contrast)
     const livePrefix = hud.liveRole === 'user' ? 'You: ' : 'AI: ';
     const liveContent = hud.liveText || (hud.status === 'listening' ? 'Listening… speak a command' : 'Say a command or show 👍 Thumbs Up');
-    ctx.font = '700 22px Inter, sans-serif';
+    ctx.font = '700 18px Inter, sans-serif';
     ctx.fillStyle = hud.liveRole === 'user' ? '#67e8f9' : '#f8fafc';
-    const liveLines = wrapLines(`${livePrefix}${liveContent}`, CV_W - 44, 3);
-    const startY = liveLines.length === 1 ? 168 : (liveLines.length === 2 ? 154 : 142);
+    const liveLines = wrapLines(`${livePrefix}${liveContent}`, CV_W - 36, 3);
+    const startY = liveLines.length === 1 ? 138 : (liveLines.length === 2 ? 126 : 116);
     liveLines.forEach((ln, idx) => {
-      ctx.fillText(ln, 22, startY + idx * 30);
+      ctx.fillText(ln, 18, startY + idx * 24);
     });
 
     tex.needsUpdate = true;
@@ -334,19 +319,17 @@ const VoiceChat3D = (() => {
       return;
     }
 
-    // Calm ambient fade: crisp when active, softly translucent when idle > 12s so view stays clear
     const idleAge = hud.ts > 0 ? (now - hud.ts) : 0;
-    const targetOp = (hud.status !== 'idle') ? 0.94 : (idleAge > 14000 ? 0.34 : 0.72);
+    const targetOp = (hud.status !== 'idle') ? 0.78 : (idleAge > 12000 ? 0.28 : 0.56);
     currentOpacity += (targetOp - currentOpacity) * clamp(dt * 6, 0.08, 0.35);
     mat.opacity = currentOpacity;
     group.visible = true;
 
-    // Dirty-flag canvas redraw (max ~8 FPS during live interim speech -> zero lag!)
-    if (dirty && (now - lastDrawTs) >= 120) {
+    // Max 4 FPS redraw only when dirty
+    if (dirty && (now - lastDrawTs) >= 250) {
       redraw(now);
     }
 
-    // Mode-aware peripheral upper-right floating anchor (works in 3D, AR, VR Stereo & ARCore XR!)
     const activeCam = getActiveCam();
     if (!activeCam) return;
     activeCam.updateMatrixWorld();
@@ -355,7 +338,7 @@ const VoiceChat3D = (() => {
 
     const isVR = STATE.mode === 'vr';
     const isSim = STATE.mode === 'sim';
-    const dist = isVR ? 0.96 : (isSim ? 0.38 : 0.76);
+    const dist = isVR ? 1.05 : (isSim ? 0.44 : 0.85);
     const fovRad = THREE.MathUtils.degToRad(clamp(activeCam.fov || 60, 38, 90));
     const effAspect = isVR
       ? clamp((window.innerWidth * 0.5) / Math.max(1, window.innerHeight), 0.42, 1.8)
@@ -364,15 +347,13 @@ const VoiceChat3D = (() => {
     const halfH = dist * Math.tan(fovRad * 0.5);
     const halfW = halfH * effAspect;
 
-    // Compact readable width (~36-42% of screen width in portrait, ~30% in landscape/VR)
-    const widthFrac = effAspect < 0.85 ? 0.44 : 0.31;
-    const cardW = clamp(halfW * 2 * widthFrac, isSim ? 0.13 : 0.22, isSim ? 0.28 : 0.44);
+    const widthFrac = effAspect < 0.85 ? 0.34 : 0.25;
+    const cardW = clamp(halfW * 2 * widthFrac, isSim ? 0.11 : 0.18, isSim ? 0.22 : 0.34);
     mesh.scale.set(cardW, cardW, 1);
 
-    // Park neatly in upper-right peripheral zone (below Top HUD, completely clear of center 3D model)
-    const marginX = halfW * 0.06;
+    const marginX = halfW * 0.05;
     const localX = halfW - cardW * 0.5 - marginX;
-    const localY = halfH * (effAspect < 0.85 ? 0.40 : 0.46);
+    const localY = halfH * (effAspect < 0.85 ? 0.44 : 0.48);
     _localOff.set(localX, localY, -dist);
 
     _tPos.copy(_localOff).applyQuaternion(_cQuat).add(_cPos);
@@ -383,7 +364,6 @@ const VoiceChat3D = (() => {
       group.quaternion.copy(_tQuat);
       hasSnapped = true;
     } else {
-      // Smooth weightless hologram lag so phone hand micro-shake never jitters the text
       const k = 1 - Math.exp(-6.5 * clamp(dt, 0.005, 0.06));
       group.position.lerp(_tPos, k);
       group.quaternion.slerp(_tQuat, k);
@@ -407,15 +387,15 @@ const VoiceChat3D = (() => {
     Object.assign(hud, patch);
     hud.ts = performance.now();
     dirty = true;
-    if (immediate) redraw(hud.ts);
-    if (broadcast && isHost()) {
+    if (immediate && shouldRender()) redraw(hud.ts);
+    if (broadcast && isHost() && hud.hostVisible) {
       hooks.syncVoiceHud?.(exportSyncPayload(), { immediate });
     }
   }
 
   function applyRemote(remoteHud) {
     if (!remoteHud || isHost()) return;
-    hud.hostVisible = remoteHud.visible !== false;
+    hud.hostVisible = Boolean(remoteHud.visible);
     hud.status = remoteHud.status || 'idle';
     hud.lastUser = remoteHud.lastUser || '';
     hud.lastAi = remoteHud.lastAi || '';
@@ -424,21 +404,24 @@ const VoiceChat3D = (() => {
     hud.hostName = remoteHud.hostName || 'Host';
     hud.ts = performance.now();
     dirty = true;
-    redraw(hud.ts);
+    if (shouldRender()) redraw(hud.ts);
   }
 
   return {
     update,
     setState,
     applyRemote,
+    isActive: shouldRender,
     setHostVisible(on) {
       hud.hostVisible = Boolean(on);
+      if (!hud.hostVisible) group.visible = false;
       dirty = true;
       if (isHost()) hooks.syncVoiceHud?.(exportSyncPayload(), { immediate: true });
     },
     isHostVisible: () => hud.hostVisible,
     setViewerLocalVisible(on) {
       hud.viewerLocalOn = Boolean(on);
+      if (!hud.viewerLocalOn) group.visible = false;
       dirty = true;
     },
     isViewerLocalVisible: () => hud.viewerLocalOn,
@@ -447,8 +430,9 @@ const VoiceChat3D = (() => {
       hud.lastAi = '';
       hud.liveText = '';
       hud.status = 'idle';
+      group.visible = false;
       dirty = true;
-      if (isHost()) hooks.syncVoiceHud?.(exportSyncPayload(), { immediate: true });
+      if (isHost() && hud.hostVisible) hooks.syncVoiceHud?.(exportSyncPayload(), { immediate: true });
     }
   };
 })();
@@ -1132,7 +1116,7 @@ async function callGeminiInteractive(userMessage, apiKey, historyTurns = [], { t
 }
 
 /* =========================================================================
-   VOICE AI CONTROLLER: GREETING + 3D FLOATING CHAT + 60s AUTO-FOLLOW-UP
+   VOICE AI CONTROLLER: BACKOFF-PROTECTED MIC + IDEMPOTENT UI MOUNT
    ========================================================================= */
 export const VoiceAI = (() => {
   const SpeechCtor = typeof window !== 'undefined'
@@ -1148,9 +1132,9 @@ export const VoiceAI = (() => {
 
   // Preferences
   let autoFollowUp = true;
-  let greetingEnabled = true;      // Always greets on AI Voice start!
-  let speakReplies = true;         // Speaks replies & greetings aloud (echo-safe!)
-  let chat3DEnabled = true;        // 3D Floating Transparent Voice Chat ON by default
+  let greetingEnabled = true;
+  let speakReplies = true;
+  let chat3DEnabled = false;       // OFF by default so AR viewport stays unobstructed
   let brainMode = 'hybrid';
   let connectedModel = getCachedModelId();
   let greetingIdx = 0;
@@ -1159,8 +1143,9 @@ export const VoiceAI = (() => {
   let turnCommitted = false;
   let latestTranscript = '';
   let idleDeadlineTs = 0;
+  let lastMicStartTs = 0;
+  let consecutiveEmptyTurns = 0;
 
-  // Track last completed exchange for 3D Floating Voice Chat
   let lastCompletedUser = '';
   let lastCompletedAi = '';
 
@@ -1233,7 +1218,6 @@ export const VoiceAI = (() => {
     try { window.speechSynthesis?.cancel(); } catch (_) {}
   }
 
-  // Pre-unlock browser speechSynthesis on user gesture (helps 👍 Thumbs Up greeting play on iOS/Android)
   function unlockVoiceAudio() {
     try {
       if (typeof window !== 'undefined' && window.speechSynthesis) {
@@ -1244,8 +1228,8 @@ export const VoiceAI = (() => {
     } catch (_) {}
   }
 
-  // Echo-safe spoken TTS (always resolves cleanly even on iOS Safari)
-  function speakTextAsync(msg, { force = false } = {}) {
+  // Non-blocking mobile-safe TTS (never stalls the UI or mic for > 1.4s)
+  function speakTextAsync(msg, { force = false, maxWaitMs = 1400 } = {}) {
     return new Promise((resolve) => {
       if ((!speakReplies && !force) || !msg || typeof window === 'undefined' || !window.speechSynthesis) {
         resolve();
@@ -1263,13 +1247,13 @@ export const VoiceAI = (() => {
           clearTimeout(speakGuardTimer);
           resolve();
         };
-        const u = new SpeechSynthesisUtterance(msg.slice(0, 200));
-        u.rate = 1.08;
+        const u = new SpeechSynthesisUtterance(msg.slice(0, 180));
+        u.rate = 1.1;
         u.pitch = 1.0;
         u.onend = finish;
         u.onerror = finish;
         window.speechSynthesis.speak(u);
-        speakGuardTimer = setTimeout(finish, clamp(msg.length * 70 + 700, 1800, 3800));
+        speakGuardTimer = setTimeout(finish, clamp(maxWaitMs, 600, 2200));
       } catch (_) {
         speakingNow = false;
         resolve();
@@ -1284,13 +1268,14 @@ export const VoiceAI = (() => {
   }
 
   function renderChatLog() {
+    if (!chatLogEl) chatLogEl = $('ai-chat-log');
     if (!chatLogEl) return;
     if (!chatMessages.length) {
       const hasKey = Boolean(getSavedGeminiKey());
       chatLogEl.innerHTML = `<div class="ai-empty muted">${
         hasKey
-          ? 'Tap <b>AI Voice</b> or hold <b>👍 Thumbs Up (1.0s)</b> to wake SpacialSync AI with a greeting &amp; floating 3D chat.'
-          : 'Speak commands immediately in Fast Local mode, or paste a free Gemini key below for conversational AI.'
+          ? 'Tap <b>Start Conversation</b>, tap <b>Voice</b> in the top HUD, or hold <b>👍 Thumbs Up (1.0s)</b>.'
+          : 'Speak or type commands immediately in Fast Local mode, or paste a free Gemini key below for conversational AI.'
       }</div>`;
       return;
     }
@@ -1418,6 +1403,9 @@ export const VoiceAI = (() => {
     if (btnArMic) {
       btnArMic.textContent = (listening || conversationActive) ? 'Stop' : (processingAI ? 'AI…' : 'Mic');
     }
+    if (!btnPanelListen) btnPanelListen = $('btn-voice-panel-listen');
+    if (!badgeVoiceState) badgeVoiceState = $('badge-voice-state');
+
     if (btnPanelListen) {
       btnPanelListen.textContent = (listening || conversationActive)
         ? 'Stop Mic'
@@ -1429,7 +1417,7 @@ export const VoiceAI = (() => {
       badgeVoiceState.textContent = listening
         ? (autoFollowUp ? 'Auto-Follow-Up ON' : 'Listening…')
         : speakingNow
-          ? 'AI Greeting / Speaking'
+          ? 'AI Speaking'
           : processingAI
             ? 'Thinking…'
             : (hasKey ? (connectedModel ? `Fast • ${connectedModel}` : 'Fast Hybrid + Gemini') : 'Fast Local Mode');
@@ -1485,7 +1473,7 @@ export const VoiceAI = (() => {
         r.onspeechend = null;
         r.onerror = null;
         r.onend = null;
-        r.stop();
+        r.abort ? r.abort() : r.stop();
       } catch (_) {}
     }
     updateVoiceUI();
@@ -1494,12 +1482,13 @@ export const VoiceAI = (() => {
   function endConversationSession(reasonMsg = 'Mic off — tap Voice anytime', { speakGoodbye = false } = {}) {
     activeTurnToken++;
     conversationActive = false;
+    consecutiveEmptyTurns = 0;
     clearInterval(idleTickInterval);
     idleTickInterval = null;
     stopCurrentRecognitionOnly();
     if (!speakGoodbye) cancelSpeechNow();
     VoiceChat3D.setState({ status: 'idle' }, { immediate: true });
-    showLivePill(`✓ ${reasonMsg}`, 'ok', 2200);
+    showLivePill(`✓ ${reasonMsg}`, 'ok', 2400);
     updateVoiceUI();
   }
 
@@ -1519,7 +1508,7 @@ export const VoiceAI = (() => {
         toast(autoFollowUp ? 'Voice mic turned off after 60s silence' : 'Mic turned off (no speech)', 'info');
         return;
       }
-      if (autoFollowUp && listening) {
+      if (autoFollowUp && listening && consecutiveEmptyTurns === 0) {
         const remSec = Math.ceil(remMs / 1000);
         if (remSec <= 55) {
           showLivePill(`Listening… (${remSec}s) · say "off now" to stop`, 'rec', 0);
@@ -1536,7 +1525,7 @@ export const VoiceAI = (() => {
       if (conversationActive && autoFollowUp && !listening && !processingAI && !speakingNow && isHost()) {
         openSingleRecognitionTurn({ isFollowUp: true });
       }
-    }, 280);
+    }, 450);
   }
 
   function commitCapturedSpeech(rawText, token) {
@@ -1544,6 +1533,7 @@ export const VoiceAI = (() => {
     const text = (rawText || '').trim();
     if (!text) return;
     turnCommitted = true;
+    consecutiveEmptyTurns = 0;
     latestTranscript = '';
     stopCurrentRecognitionOnly();
     processTranscript(text, { fromVoice: true });
@@ -1567,11 +1557,21 @@ export const VoiceAI = (() => {
 
   function openSingleRecognitionTurn({ isFollowUp = false, fromGesture = false } = {}) {
     if (!isHost() || !SpeechCtor) return;
+
+    const sinceLast = performance.now() - lastMicStartTs;
+    if (sinceLast < MIN_MIC_START_GAP_MS) {
+      clearTimeout(restartTimer);
+      restartTimer = setTimeout(() => openSingleRecognitionTurn({ isFollowUp, fromGesture }), MIN_MIC_START_GAP_MS - sinceLast + 40);
+      return;
+    }
+
     stopCurrentRecognitionOnly();
+    lastMicStartTs = performance.now();
 
     const myToken = ++activeTurnToken;
     turnCommitted = false;
     latestTranscript = '';
+    let gotAnySpeechThisTurn = false;
 
     try {
       const r = new SpeechCtor();
@@ -1595,7 +1595,7 @@ export const VoiceAI = (() => {
 
         if (!isFollowUp) {
           showLivePill(
-            autoFollowUp ? 'Listening… (60s Follow-Up · say "off now" to stop)' : 'Listening… speak a command',
+            autoFollowUp ? 'Listening… (say "off now" to stop)' : 'Listening… speak a command',
             'rec',
             0
           );
@@ -1617,11 +1617,12 @@ export const VoiceAI = (() => {
         const cleaned = combined.replace(/\s+/g, ' ').trim();
         if (!cleaned) return;
 
+        gotAnySpeechThisTurn = true;
+        consecutiveEmptyTurns = 0;
         latestTranscript = cleaned;
         idleDeadlineTs = performance.now() + (autoFollowUp ? IDLE_CONVO_TIMEOUT_MS : SINGLE_TURN_SILENCE_MS);
         showLivePill(`"${cleaned}…"`, 'rec', 0);
 
-        // Stream live spoken words cleanly onto the 3D Floating Voice Chat (throttled for Firebase)
         VoiceChat3D.setState({
           status: 'listening',
           liveRole: 'user',
@@ -1655,7 +1656,6 @@ export const VoiceAI = (() => {
         const err = ev?.error || 'mic';
         if (err === 'not-allowed' || err === 'service-not-allowed') {
           if (fromGesture) {
-            // Safari/iOS requires a direct tap to confirm mic after a camera gesture
             endConversationSession('Tap here to confirm Mic');
             showLivePill('👍 Voice Ready — Tap here to confirm Mic', 'ai', 5000);
           } else {
@@ -1665,6 +1665,8 @@ export const VoiceAI = (() => {
         } else if (err === 'audio-capture') {
           endConversationSession('Microphone unavailable');
           toast('No microphone available on this device', 'err');
+        } else if (err === 'aborted' || err === 'no-speech') {
+          // Handled cleanly with exponential backoff in r.onend
         }
       };
 
@@ -1682,14 +1684,28 @@ export const VoiceAI = (() => {
         updateVoiceUI();
 
         if (conversationActive && autoFollowUp && !processingAI && !speakingNow && isHost()) {
+          if (!gotAnySpeechThisTurn) {
+            consecutiveEmptyTurns++;
+          } else {
+            consecutiveEmptyTurns = 0;
+          }
+
+          // Prevent tight mic-restart storms on mobile when camera/audio focus conflicts or room is silent
+          if (consecutiveEmptyTurns >= MAX_EMPTY_FOLLOWUP_CYCLES) {
+            endConversationSession('Paused (no speech) — tap here to resume');
+            showLivePill('🎙️ Mic paused — tap here to speak again', 'ai', 6000);
+            return;
+          }
+
           const remMs = idleDeadlineTs - performance.now();
-          if (remMs > 1200) {
+          if (remMs > 1500) {
+            const backoffMs = consecutiveEmptyTurns === 0 ? 450 : (consecutiveEmptyTurns === 1 ? 900 : 1800);
             clearTimeout(restartTimer);
             restartTimer = setTimeout(() => {
               if (conversationActive && autoFollowUp && !listening && !processingAI && !speakingNow && isHost()) {
                 openSingleRecognitionTurn({ isFollowUp: true });
               }
-            }, 340);
+            }, backoffMs);
             return;
           }
           endConversationSession('Mic auto-off (60s silence)');
@@ -1728,7 +1744,6 @@ export const VoiceAI = (() => {
 
     const t0 = performance.now();
 
-    // 1. Instant Stop Phrase Check
     const stopInfo = checkStopCommand(raw);
     if (stopInfo.isPureStop) {
       cancelSpeechNow();
@@ -1750,7 +1765,6 @@ export const VoiceAI = (() => {
     const effectiveText = stopInfo.hasTrailingStop ? stopInfo.stripped : raw;
     pushChatBubble('user', raw);
 
-    // Promote previous completed turn to Slot 1 ("Last"), show new ongoing user prompt in Slot 2
     VoiceChat3D.setState({
       status: 'thinking',
       lastUser: lastCompletedUser,
@@ -1763,7 +1777,6 @@ export const VoiceAI = (() => {
     const shouldTryLocalFirst = !apiKey || brainMode === 'hybrid';
     let shouldEndConvo = stopInfo.hasTrailingStop;
 
-    // 2. Hybrid Fast Local Path (< 5ms)
     if (shouldTryLocalFirst) {
       const localActions = parseLocalTranscript(effectiveText);
       if (localActions.length) {
@@ -1784,7 +1797,7 @@ export const VoiceAI = (() => {
           liveText: summary
         }, { immediate: true });
 
-        await speakTextAsync(summary);
+        await speakTextAsync(summary, { maxWaitMs: 1200 });
         lastCompletedUser = effectiveText;
         lastCompletedAi = summary;
 
@@ -1800,7 +1813,6 @@ export const VoiceAI = (() => {
       }
     }
 
-    // 3. Fast Gemini 3.5 Flash-Lite Path
     if (apiKey) {
       processingAI = true;
       updateVoiceUI();
@@ -1829,7 +1841,7 @@ export const VoiceAI = (() => {
           liveText: replyText
         }, { immediate: true });
 
-        await speakTextAsync(replyText);
+        await speakTextAsync(replyText, { maxWaitMs: 1500 });
         lastCompletedUser = effectiveText;
         lastCompletedAi = replyText;
 
@@ -1852,7 +1864,7 @@ export const VoiceAI = (() => {
           const summary = chips.join(' • ');
           pushChatBubble('bot', `${summary} (Local fallback)`, { chips, model: 'Local' });
           VoiceChat3D.setState({ status: 'speaking', liveRole: 'ai', liveText: summary }, { immediate: true });
-          await speakTextAsync(summary);
+          await speakTextAsync(summary, { maxWaitMs: 1200 });
           lastCompletedUser = effectiveText;
           lastCompletedAi = summary;
         } else {
@@ -1868,7 +1880,6 @@ export const VoiceAI = (() => {
       }
     }
 
-    // 4. Offline hint
     const hint = 'Try "add gold rocket", "enlarge", "switch to AR", or add your free Gemini key in Voice AI tab.';
     pushChatBubble('bot', hint, { model: 'Local' });
     VoiceChat3D.setState({ status: 'idle', liveRole: 'ai', liveText: hint }, { immediate: true });
@@ -1909,7 +1920,6 @@ export const VoiceAI = (() => {
     }
   }
 
-  // Strict Echo-Safe Greeting-First Handshake -> then starts listening!
   async function startListening({ fromGesture = false } = {}) {
     if (!isHost()) {
       toast('Voice AI is Host-only', 'warn');
@@ -1925,10 +1935,10 @@ export const VoiceAI = (() => {
     cancelSpeechNow();
     stopCurrentRecognitionOnly();
     conversationActive = true;
+    consecutiveEmptyTurns = 0;
     const startToken = ++activeTurnToken;
     updateVoiceUI();
 
-    // 1. Always deliver friendly greeting when AI Voice wakes (paused mic so zero echo loop!)
     if (greetingEnabled) {
       const greet = GREETINGS[greetingIdx++ % GREETINGS.length];
       pushChatBubble('bot', greet, { model: fromGesture ? '👍 Gesture' : 'Greeting' });
@@ -1941,16 +1951,13 @@ export const VoiceAI = (() => {
         liveText: greet
       }, { immediate: true });
 
-      await speakTextAsync(greet, { force: true });
+      await speakTextAsync(greet, { force: true, maxWaitMs: 1300 });
 
-      // Abort cleanly if user stopped Voice AI mid-greeting
       if (!conversationActive || startToken !== activeTurnToken) return;
-      // 260ms acoustic buffer before opening mic prevents self-echo!
-      await new Promise((r) => setTimeout(r, 260));
+      await new Promise((r) => setTimeout(r, 220));
       if (!conversationActive || startToken !== activeTurnToken) return;
     }
 
-    // 2. Open microphone with 60s Auto-Follow-Up watchdog
     idleDeadlineTs = performance.now() + (autoFollowUp ? IDLE_CONVO_TIMEOUT_MS : SINGLE_TURN_SILENCE_MS);
     startIdleWatchdog();
     openSingleRecognitionTurn({ isFollowUp: false, fromGesture });
@@ -1974,7 +1981,6 @@ export const VoiceAI = (() => {
   function mountUI() {
     injectStyles();
 
-    // Wire Viewer-Only 3D Voice Chat Toggle in Tab 7 (#pane-voice)
     bind('btn-viewer-3dchat-toggle', 'click', () => {
       const next = !VoiceChat3D.isViewerLocalVisible();
       VoiceChat3D.setViewerLocalVisible(next);
@@ -1988,7 +1994,7 @@ export const VoiceAI = (() => {
       livePill = document.createElement('div');
       livePill.id = 'voice-live-pill';
       livePill.className = 'host-only';
-      livePill.title = 'Tap to stop or confirm mic';
+      livePill.title = 'Tap to stop or resume mic';
       livePill.innerHTML = '<span id="voice-live-dot"></span><span id="voice-live-text">Listening…</span>';
       livePill.addEventListener('beforexrselect', (e) => e.preventDefault());
       livePill.addEventListener('click', () => {
@@ -1996,7 +2002,6 @@ export const VoiceAI = (() => {
           stopListening();
           toast('Voice mic OFF', 'info');
         } else {
-          // If Safari showed the "Tap here to confirm Mic" pill after 👍 gesture, tapping starts mic immediately!
           startListening({ fromGesture: false });
         }
       });
@@ -2034,21 +2039,19 @@ export const VoiceAI = (() => {
       arBar.insertBefore(btnArMic, $('btn-ar-touch-undo') || null);
     }
 
-    // Mount into dedicated Tab 7 (#voice-ai-mount)
     const mountHost = $('voice-ai-mount') || $('pane-voice') || $('pane-vision');
     if (mountHost && !$('card-voice-ai')) {
       const card = document.createElement('div');
       card.id = 'card-voice-ai';
-      card.className = 'card host-only';
+      card.className = 'card';
       card.innerHTML = `
         <div class="card-t">
           <span>Interactive Host Voice AI</span>
           <span id="badge-voice-state" class="badge cyan">Fast Local Mode</span>
         </div>
 
-        <!-- 3D Floating Voice Chat Display Control -->
         <div class="row">
-          <button id="btn-voice-3dchat-toggle" class="btn sm primary active" style="flex:1;" type="button">3D Voice Chat: ON</button>
+          <button id="btn-voice-3dchat-toggle" class="btn sm" style="flex:1;" type="button">3D Voice Chat: OFF</button>
           <button id="btn-voice-greeting" class="btn sm active" type="button">Greeting: ON</button>
           <button id="btn-voice-tts" class="btn sm active" type="button">Voice Replies: ON</button>
         </div>
@@ -2090,7 +2093,7 @@ export const VoiceAI = (() => {
           <button id="btn-gemini-clear" class="btn sm danger" type="button">Clear</button>
         </div>
         <div class="muted">
-          Hold <b>👍 Thumbs Up (1.0s)</b> with Hand Gestures ON (or tap <b>AI Voice</b>) to greet &amp; start listening. Transparent 3D Voice Chat floats in <b>3D, AR, VR &amp; XR</b> and syncs live to Viewers. Say <b>"off now"</b> or <b>"stop listening"</b> to stop.
+          Hold <b>👍 Thumbs Up (1.0s)</b> with Hand Gestures ON (or tap <b>Voice</b>) to greet &amp; start listening. Say <b>"off now"</b> or <b>"stop listening"</b> to stop.
         </div>
       `;
       mountHost.appendChild(card);
@@ -2177,32 +2180,45 @@ export const VoiceAI = (() => {
     updateVoiceUI();
   }
 
+  function ensureMounted() {
+    try {
+      mountUI();
+    } catch (err) {
+      console.error('VoiceAI mount error:', err);
+    }
+  }
+
   function init() {
-    if (initialized) return;
-    initialized = true;
-    loadPrefs();
-    mountUI();
+    try {
+      loadPrefs();
+      mountUI();
 
-    // Global bridge for 👍 Thumbs Up hand gesture in Js/spatial_ai.js (zero circular imports!)
-    window.unlockVoiceAudio = unlockVoiceAudio;
-    window.startVoiceAIFromGesture = () => {
-      if (!isHost()) return false;
-      if (listening || conversationActive || speakingNow) return false;
-      startListening({ fromGesture: true });
-      return true;
-    };
-    window.isVoiceAIActive = () => Boolean(listening || conversationActive || speakingNow);
-
-    window.addEventListener('pagehide', stopListening);
+      if (!initialized) {
+        initialized = true;
+        window.unlockVoiceAudio = unlockVoiceAudio;
+        window.startVoiceAIFromGesture = () => {
+          if (!isHost()) return false;
+          if (listening || conversationActive || speakingNow) return false;
+          startListening({ fromGesture: true });
+          return true;
+        };
+        window.isVoiceAIActive = () => Boolean(listening || conversationActive || speakingNow);
+        window.addEventListener('pagehide', stopListening);
+      }
+    } catch (err) {
+      console.error('VoiceAI init error:', err);
+    }
   }
 
   return {
     init,
+    ensureMounted,
     start: () => startListening({ fromGesture: false }),
     stop: stopListening,
     toggle: toggleListening,
     runCommand: (txt) => processTranscript(txt, { fromVoice: false }),
     isListening: () => listening || conversationActive,
+    is3DChatActive: () => VoiceChat3D.isActive(),
     update3DChat: (dt, now) => VoiceChat3D.update(dt, now),
     applyRemoteVoiceHud: (vh) => VoiceChat3D.applyRemote(vh)
   };
