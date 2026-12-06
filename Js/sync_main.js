@@ -1446,3 +1446,51 @@ function bootApp() {
 
 if (document.readyState === 'complete') bootApp();
 else window.addEventListener('load', bootApp);
+/* =========================================================================
+   WEBPAGE FULLSCREEN TOGGLE (HUD PILL + AUTO CANVAS RESIZE)
+   ========================================================================= */
+(function initAppFullscreen() {
+  const hudRight = document.querySelector('.hud-right');
+  if (!hudRight || document.getElementById('btn-app-fullscreen')) return;
+
+  const btn = document.createElement('button');
+  btn.id = 'btn-app-fullscreen';
+  btn.type = 'button';
+  btn.className = 'hud-pill';
+  btn.title = 'Toggle Webpage Fullscreen';
+  btn.innerHTML = `
+    <svg class="ic" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+    <span class="lbl">Full</span>
+  `;
+  btn.addEventListener('beforexrselect', (e) => e.preventDefault());
+
+  const syncFullscreenUI = () => {
+    const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    btn.classList.toggle('active', isFs);
+    const lbl = btn.querySelector('.lbl');
+    if (lbl) lbl.textContent = isFs ? 'Exit' : 'Full';
+    setTimeout(() => window.dispatchEvent(new Event('resize')), 120);
+  };
+
+  btn.addEventListener('click', async () => {
+    const docEl = document.documentElement;
+    const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    try {
+      if (!isFs) {
+        if (docEl.requestFullscreen) await docEl.requestFullscreen();
+        else if (docEl.webkitRequestFullscreen) await docEl.webkitRequestFullscreen();
+        else if (typeof toast === 'function') toast('On iPhone, tap Share → Add to Home Screen for fullscreen', 'info');
+      } else {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
+      }
+    } catch (_) {
+      if (typeof toast === 'function') toast('Fullscreen blocked by browser', 'warn');
+    }
+  });
+
+  document.addEventListener('fullscreenchange', syncFullscreenUI);
+  document.addEventListener('webkitfullscreenchange', syncFullscreenUI);
+  hudRight.insertBefore(btn, document.getElementById('btn-tools-menu') || null);
+})();
+
