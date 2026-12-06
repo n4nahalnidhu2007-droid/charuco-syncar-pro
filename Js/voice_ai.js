@@ -34,10 +34,10 @@ const MIN_MIC_START_GAP_MS = 280;
 const MAX_EMPTY_FOLLOWUP_CYCLES = 3;
 
 const GREETINGS = [
-  'SpacialSync AI ready. How can I help?',
+  'SpatialSync AI ready. How can I help?',
   'Hello Host, I am listening. What shall we build?',
   'Voice AI active. Ready for your command.',
-  'Hi there! SpacialSync AI is listening.'
+  'Hi there! SpatialSync AI is listening.'
 ];
 
 const COLOR_MAP = {
@@ -1001,7 +1001,7 @@ function buildSlimAppContext() {
   };
 }
 
-const GEMINI_SYSTEM_INSTRUCTION = `You are SpacialSync AI, a fast voice/chat AR/VR studio assistant.
+const GEMINI_SYSTEM_INSTRUCTION = `You are SpatialSync AI, a fast voice/chat AR/VR studio assistant.
 Fix speech-to-text typos ("write"->right, "fear"->sphere, "jairo"->gyro, "off now"/bye->endConversation).
 Return ONLY valid JSON: {"reply":"short 4-14 word reply","actions":[...],"endConversation":false}
 Set "endConversation":true if the user says goodbye, thanks/that's all, off now, stop listening, stop talking, or wraps up.
@@ -1194,7 +1194,7 @@ const VoiceChat3D = (() => {
     ctx.beginPath(); ctx.arc(24, 25, 5.5, 0, Math.PI * 2); ctx.fillStyle = dotCol; ctx.fill();
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#e2e8f0';
     ctx.font = '700 14px "JetBrains Mono", monospace';
-    ctx.fillText(`SPACIALSYNC AI  •  ${hud.status.toUpperCase()}`, 38, 25);
+    ctx.fillText(`SPATIALSYNC AI  •  ${hud.status.toUpperCase()}`, 38, 25);
     ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(16, 42, CV_W - 32, 1.5);
     ctx.font = '500 13.5px Inter, sans-serif'; ctx.fillStyle = 'rgba(148,163,184,0.88)';
     if (hud.lastUser) ctx.fillText((wrapLines(`Last: "${hud.lastUser}"`, CV_W - 36, 1)[0] || ''), 18, 60);
@@ -1364,7 +1364,7 @@ export const VoiceAI = (() => {
       const chipHtml = (m.chips && m.chips.length) ? `<div class="ai-chips-row">${m.chips.map((c) => `<span class="ai-act-chip">✓ ${escapeHtml(c)}</span>`).join('')}</div>` : '';
       const spd = !isUser && m.ms ? ` · ${m.ms}ms` : '';
       const tag = !isUser && m.model ? `<span class="ai-model-tag">${escapeHtml(m.model + spd)}</span>` : '';
-      return `<div class="ai-msg ${isUser ? 'user' : 'bot'}"><div class="ai-bubble"><div class="ai-meta">${isUser ? 'You (Host)' : 'SpacialSync AI'}${tag}</div><div>${escapeHtml(m.text)}</div>${chipHtml}</div></div>`;
+      return `<div class="ai-msg ${isUser ? 'user' : 'bot'}"><div class="ai-bubble"><div class="ai-meta">${isUser ? 'You (Host)' : 'SpatialSync AI'}${tag}</div><div>${escapeHtml(m.text)}</div>${chipHtml}</div></div>`;
     }).join('');
     chatLogEl.scrollTop = chatLogEl.scrollHeight;
   }
