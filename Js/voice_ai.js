@@ -173,7 +173,7 @@ const VoiceChat3D = (() => {
   group.add(mesh);
 
   const hud = {
-    hostVisible: false,   // Off by default so AR viewport stays completely clear; 1-tap toggle ON
+    hostVisible: false,
     viewerLocalOn: false,
     status: 'idle',
     lastUser: '',
@@ -325,7 +325,6 @@ const VoiceChat3D = (() => {
     mat.opacity = currentOpacity;
     group.visible = true;
 
-    // Max 4 FPS redraw only when dirty
     if (dirty && (now - lastDrawTs) >= 250) {
       redraw(now);
     }
@@ -436,10 +435,81 @@ const VoiceChat3D = (() => {
     }
   };
 })();
-
 /* =========================================================================
-   CAMERA-RELATIVE BOARD HELPERS & FAST LOCAL PARSER
+   CAMERA-RELATIVE BOARD HELPERS, SMART TARGETING & FAST LOCAL PARSER
    ========================================================================= */
+const PRONOUN_RX = /^(?:it|this|that|one|this\s+one|that\s+one|the\s+one|current|selected|object|model|the\s+object|the\s+model|selected\s+object|current\s+object)$/i;
+
+function normalizeTargetQuery(raw) {
+  let s = String(raw || '')
+    .toLowerCase()
+    .replace(/[-_.,!?'"`]+/g, ' ')
+    .replace(/\b(please|can you|could you|the|my|a|an|this|that|current|selected|object|model|one)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return s;
+}
+
+function isPronounTarget(raw) {
+  const s = String(raw || '').trim().toLowerCase().replace(/[.,!?]+/g, '').trim();
+  if (!s) return true;
+  return PRONOUN_RX.test(s);
+}
+
+function findObjectByName(query) {
+  if (!STATE.objects.length) return null;
+  if (isPronounTarget(query)) return getSelectedObj();
+
+  const rawTrim = String(query || '').trim();
+  const byId = STATE.objects.find((o) => o.id === rawTrim);
+  if (byId) return byId;
+
+  const q = normalizeTargetQuery(rawTrim);
+  if (!q) return getSelectedObj();
+
+  const matches = [];
+  for (let i = 0; i < STATE.objects.length; i++) {
+    const o = STATE.objects[i];
+    const nNorm = normalizeTargetQuery(o.name || '');
+    const mNorm = normalizeTargetQuery(o.modelId || '');
+    if (nNorm === q || mNorm === q) {
+      matches.push({ o, score: 3, idx: i });
+    } else if (nNorm.includes(q) || mNorm.includes(q) || q.includes(nNorm)) {
+      matches.push({ o, score: 2, idx: i });
+    } else {
+      const words = q.split(/\s+/).filter((w) => w.length >= 2);
+      if (words.length && words.every((w) => nNorm.includes(w) || mNorm.includes(w))) {
+        matches.push({ o, score: 1, idx: i });
+      }
+    }
+  }
+
+  if (!matches.length) return null;
+  // Prefer highest score; if tied, prefer currently selected object, then most recently added
+  matches.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    const aSel = a.o.id === STATE.selectedId ? 1 : 0;
+    const bSel = b.o.id === STATE.selectedId ? 1 : 0;
+    if (bSel !== aSel) return bSel - aSel;
+    return b.idx - a.idx;
+  });
+  return matches[0].o;
+}
+
+function findInlineTargetInText(text) {
+  if (!STATE.objects.length) return null;
+  const normText = normalizeTargetQuery(text);
+  if (!normText) return null;
+  for (let i = STATE.objects.length - 1; i >= 0; i--) {
+    const o = STATE.objects[i];
+    const nNorm = normalizeTargetQuery(o.name || '');
+    const mNorm = normalizeTargetQuery(o.modelId || '');
+    if (nNorm && nNorm.length >= 3 && normText.includes(nNorm)) return o.name;
+    if (mNorm && mNorm.length >= 3 && normText.includes(mNorm)) return o.name;
+  }
+  return null;
+}
+
 function getBoardRelativeAxes() {
   const activeCam = getActiveCam();
   activeCam.updateMatrixWorld(true);
@@ -474,13 +544,14 @@ function moveObjRelativeMm(obj, rightMm, forwardMm, upMm = 0) {
 
 function computePlacementSlotCoords(slot) {
   if (!slot || slot === 'auto') return null;
-  if (slot === 'center' || slot === 'middle') return { px: 0, pz: 0 };
+  const s = String(slot).toLowerCase();
+  if (s === 'center' || s === 'middle') return { px: 0, pz: 0 };
   const { right, fwd } = getBoardRelativeAxes();
   let rMm = 0, fMm = 0;
-  if (slot.includes('left')) rMm -= 68;
-  if (slot.includes('right')) rMm += 68;
-  if (slot.includes('back') || slot.includes('far') || slot.includes('behind')) fMm += 54;
-  if (slot.includes('front') || slot.includes('near') || slot.includes('closer')) fMm -= 54;
+  if (s.includes('left')) rMm -= 68;
+  if (s.includes('right')) rMm += 68;
+  if (s.includes('back') || s.includes('far') || s.includes('behind')) fMm += 54;
+  if (s.includes('front') || s.includes('near') || s.includes('closer')) fMm -= 54;
   return {
     px: clamp(Math.round(right.x * rMm + fwd.x * fMm), -135, 135),
     pz: clamp(Math.round(right.z * rMm + fwd.z * fMm), -105, 105)
@@ -502,7 +573,7 @@ function extractPlacementSlot(text) {
   if (/\b(on the right|to the right|at right|right side|right)\b/.test(text)) parts.push('right');
   if (/\b(in the back|at the back|behind|back|far)\b/.test(text)) parts.push('back');
   if (/\b(in front|at the front|front|closer|near)\b/.test(text)) parts.push('front');
-  if (/\b(in the center|at the center|center|middle)\b/.test(text)) return 'center';
+  if (/\b(in the center|at the center|to the center|center|middle)\b/.test(text)) return 'center';
   return parts.length ? parts.join('_') : 'auto';
 }
 
@@ -519,20 +590,6 @@ function normalizeShapePhrase(raw) {
   return s;
 }
 
-function findObjectByName(query) {
-  const q = (query || '').trim().toLowerCase();
-  if (!q || !STATE.objects.length) return null;
-  const exact = STATE.objects.find((o) => (o.name || '').toLowerCase() === q);
-  if (exact) return exact;
-  const partial = STATE.objects.find((o) => (o.name || '').toLowerCase().includes(q) || (o.modelId || '').toLowerCase().includes(q));
-  if (partial) return partial;
-  for (const w of q.split(/\s+/).filter((x) => x.length >= 3)) {
-    const hit = STATE.objects.find((o) => (o.name || '').toLowerCase().includes(w) || (o.modelId || '').toLowerCase().includes(w));
-    if (hit) return hit;
-  }
-  return null;
-}
-
 function looksLikeQuestionOrComplex(raw) {
   const s = (raw || '').trim().toLowerCase();
   if (s.includes('?')) return true;
@@ -545,96 +602,113 @@ function parseSingleLocalClause(rawClause) {
   const text = applyPhoneticFixes(rawClause);
   if (!text) return null;
 
-  if (/\b(switch|go|open|start|enter|launch|change|turn on)\b/.test(text) || /^(3d view|ar view|vr mode|spatial xr|xr mode|ar mode|3d mode)$/.test(text)) {
-    if (/\b(spatial xr|xr mode|xr view|arcore)\b/.test(text)) return { type: 'mode', value: 'xr' };
-    if (/\b(vr mode|vr view|virtual reality|stereo vr)\b/.test(text)) return { type: 'mode', value: 'vr' };
-    if (/\b(ar view|ar mode|camera view|augmented reality)\b/.test(text) && !/\bpanel\b/.test(text)) return { type: 'mode', value: 'ar' };
-    if (/\b(3d view|3d mode|studio view|simulator)\b/.test(text)) return { type: 'mode', value: 'sim' };
-    if (/\b(orbit mode|orbit view)\b/.test(text)) return { type: 'sim_drag', value: 'orbit' };
-    if (/\b(edit mode|edit object|edit obj)\b/.test(text)) return { type: 'sim_drag', value: 'edit' };
+  // Strip polite prefixes for cleaner matching
+  const core = text.replace(/^(?:please|can you|could you|would you|hey sync|sync|ok|okay)\s+/i, '').trim();
+  const inlineTarget = findInlineTargetInText(core);
+
+  if (/\b(switch|go|open|start|enter|launch|change|turn on)\b/.test(core) || /^(3d view|ar view|vr mode|spatial xr|xr mode|ar mode|3d mode)$/.test(core)) {
+    if (/\b(spatial xr|xr mode|xr view|arcore)\b/.test(core)) return { type: 'mode', value: 'xr' };
+    if (/\b(vr mode|vr view|virtual reality|stereo vr)\b/.test(core)) return { type: 'mode', value: 'vr' };
+    if (/\b(ar view|ar mode|camera view|augmented reality)\b/.test(core) && !/\bpanel\b/.test(core)) return { type: 'mode', value: 'ar' };
+    if (/\b(3d view|3d mode|studio view|simulator)\b/.test(core)) return { type: 'mode', value: 'sim' };
+    if (/\b(orbit mode|orbit view)\b/.test(core)) return { type: 'sim_drag', value: 'orbit' };
+    if (/\b(edit mode|edit object|edit obj)\b/.test(core)) return { type: 'sim_drag', value: 'edit' };
   }
 
-  if (/\b(hand gestures|gestures|hand tracking)\b/.test(text)) {
-    if (/\b(off|stop|disable|close)\b/.test(text)) return { type: 'tool', name: 'gestures', value: false };
-    if (/\b(on|start|enable|open)\b/.test(text)) return { type: 'tool', name: 'gestures', value: true };
+  if (/\b(hand gestures|gestures|hand tracking)\b/.test(core)) {
+    if (/\b(off|stop|disable|close)\b/.test(core)) return { type: 'tool', name: 'gestures', value: false };
+    if (/\b(on|start|enable|open)\b/.test(core)) return { type: 'tool', name: 'gestures', value: true };
     return { type: 'tool', name: 'gestures', value: 'toggle' };
   }
-  if (/\b(ai depth|depth occlusion|depth anything|depth mode)\b/.test(text)) {
-    if (/\b(off|stop|disable|close)\b/.test(text)) return { type: 'tool', name: 'ai_depth', value: false };
-    if (/\b(on|start|enable|open)\b/.test(text)) return { type: 'tool', name: 'ai_depth', value: true };
+  if (/\b(ai depth|depth occlusion|depth anything|depth mode)\b/.test(core)) {
+    if (/\b(off|stop|disable|close)\b/.test(core)) return { type: 'tool', name: 'ai_depth', value: false };
+    if (/\b(on|start|enable|open)\b/.test(core)) return { type: 'tool', name: 'ai_depth', value: true };
     return { type: 'tool', name: 'ai_depth', value: 'toggle' };
   }
-  if (/\binferno\b/.test(text)) {
-    if (/\b(off|close|hide|disable)\b/.test(text)) return { type: 'tool', name: 'inferno', value: 'off' };
-    if (/\bsplit\b/.test(text)) return { type: 'tool', name: 'inferno', value: 'split' };
-    if (/\boverlay\b/.test(text)) return { type: 'tool', name: 'inferno', value: 'overlay' };
-    if (/\b(pip|picture|corner|mini)\b/.test(text)) return { type: 'tool', name: 'inferno', value: 'pip' };
+  if (/\binferno\b/.test(core)) {
+    if (/\b(off|close|hide|disable)\b/.test(core)) return { type: 'tool', name: 'inferno', value: 'off' };
+    if (/\bsplit\b/.test(core)) return { type: 'tool', name: 'inferno', value: 'split' };
+    if (/\boverlay\b/.test(core)) return { type: 'tool', name: 'inferno', value: 'overlay' };
+    if (/\b(pip|picture|corner|mini)\b/.test(core)) return { type: 'tool', name: 'inferno', value: 'pip' };
     return { type: 'tool', name: 'inferno', value: 'split' };
   }
-  if (/\b(flip camera|flip cam|switch camera|front camera|rear camera|back camera)\b/.test(text)) return { type: 'tool', name: 'flip_cam' };
-  if (/\b(qr code|invite qr|show qr|join qr)\b/.test(text)) return { type: 'tool', name: 'qr' };
-  if (/\bboard\b/.test(text) || /\b(a3|a4)\b/.test(text)) {
-    if (/\bfullscreen\b/.test(text)) return { type: 'board', preset: /\b(exit|close|hide|off)\b/.test(text) ? 'fullscreen_close' : 'fullscreen_open' };
-    if (/\ba3\b/.test(text)) return { type: 'board', preset: 'a3' };
-    if (/\ba4\b/.test(text)) return { type: 'board', preset: 'a4' };
-    if (/\b(tablet|tab)\b/.test(text)) return { type: 'board', preset: 'tab' };
-    if (/\btable\b/.test(text) && /\bboard\b/.test(text)) return { type: 'board', preset: 'table' };
+  if (/\b(flip camera|flip cam|switch camera|front camera|rear camera|back camera)\b/.test(core)) return { type: 'tool', name: 'flip_cam' };
+  if (/\b(qr code|invite qr|show qr|join qr)\b/.test(core)) return { type: 'tool', name: 'qr' };
+  if (/\bboard\b/.test(core) || /\b(a3|a4)\b/.test(core)) {
+    if (/\bfullscreen\b/.test(core)) return { type: 'board', preset: /\b(exit|close|hide|off)\b/.test(core) ? 'fullscreen_close' : 'fullscreen_open' };
+    if (/\ba3\b/.test(core)) return { type: 'board', preset: 'a3' };
+    if (/\ba4\b/.test(core)) return { type: 'board', preset: 'a4' };
+    if (/\b(tablet|tab)\b/.test(core)) return { type: 'board', preset: 'tab' };
+    if (/\btable\b/.test(core) && /\bboard\b/.test(core)) return { type: 'board', preset: 'table' };
   }
 
-  if (/^(undo|go back|revert|take that back|undo last)/.test(text)) return { type: 'undo' };
-  if (/\b(reset all|tidy all|clean up|reset scene|reset everything)\b/.test(text)) return { type: 'reset_all' };
-  if (/\b(reset object|reset selected|reset position|reset it|reset)\b/.test(text) && !/\bpanel\b/.test(text)) return { type: 'reset_obj' };
+  if (/\b(undo|go back|revert|take that back|undo last)\b/.test(core)) return { type: 'undo' };
+  if (/\b(reset all|tidy all|clean up|reset scene|reset everything)\b/.test(core)) return { type: 'reset_all' };
+  if (/\b(reset object|reset selected|reset position|reset it|reset)\b/.test(core) && !/\bpanel\b/.test(core)) return { type: 'reset_obj', target: inlineTarget };
 
-  if (/\b(ar panel|panel|menu|screen)\b/.test(text)) {
-    if (/\b(close|hide|dismiss|remove|off)\b/.test(text)) return { type: 'panel', action: 'close' };
-    if (/\b(bring|here|recenter|reset|come|front|closer)\b/.test(text)) return { type: 'panel', action: 'recenter' };
-    if (/\b(next)\b/.test(text)) return { type: 'panel', action: 'next' };
-    if (/\b(prev|previous|back)\b/.test(text)) return { type: 'panel', action: 'prev' };
-    if (/\b(keyboard|type)\b/.test(text)) return { type: 'panel', action: 'keyboard' };
-    if (/\b(open|show|summon|on)\b/.test(text)) return { type: 'panel', action: 'open' };
+  if (/\b(ar panel|panel|menu|screen)\b/.test(core)) {
+    if (/\b(close|hide|dismiss|remove|off)\b/.test(core)) return { type: 'panel', action: 'close' };
+    if (/\b(bring|here|recenter|reset|come|front|closer)\b/.test(core)) return { type: 'panel', action: 'recenter' };
+    if (/\b(next)\b/.test(core)) return { type: 'panel', action: 'next' };
+    if (/\b(prev|previous|back)\b/.test(core)) return { type: 'panel', action: 'prev' };
+    if (/\b(keyboard|type)\b/.test(core)) return { type: 'panel', action: 'keyboard' };
+    if (/\b(open|show|summon|on)\b/.test(core)) return { type: 'panel', action: 'open' };
   }
-  if (/\boverlay\b/.test(text)) {
-    if (/\b(hide|off|disable)\b/.test(text)) return { type: 'overlay', value: false };
-    if (/\b(show|on|enable)\b/.test(text)) return { type: 'overlay', value: true };
+  if (/\boverlay\b/.test(core)) {
+    if (/\b(hide|off|disable)\b/.test(core)) return { type: 'overlay', value: false };
+    if (/\b(show|on|enable)\b/.test(core)) return { type: 'overlay', value: true };
     return { type: 'overlay', value: 'toggle' };
   }
-  if (/\bgravity\b/.test(text)) {
-    if (/\b(off|disable)\b/.test(text)) return { type: 'gravity', value: false };
-    if (/\b(on|enable)\b/.test(text)) return { type: 'gravity', value: true };
+  if (/\bgravity\b/.test(core)) {
+    if (/\b(off|disable)\b/.test(core)) return { type: 'gravity', value: false };
+    if (/\b(on|enable)\b/.test(core)) return { type: 'gravity', value: true };
     return { type: 'gravity', value: 'toggle' };
   }
 
-  if (/^(delete|remove|destroy|clear)\b/.test(text)) {
-    if (/\b(all|everything)\b/.test(text)) return { type: 'clear_all' };
-    const targetName = text.replace(/^(delete|remove|destroy|clear)\s*(the|selected|this|current|object|model)?\s*/, '').trim();
-    return { type: 'delete', target: targetName || null };
-  }
-  if (/^(duplicate|clone|copy)\b/.test(text)) return { type: 'duplicate' };
-  if (/^(hide|invisible)\b/.test(text) && !/\b(panel|overlay)\b/.test(text)) return { type: 'visibility', value: false };
-  if (/^(show|unhide)\b/.test(text) && !/\b(panel|overlay|qr|inferno)\b/.test(text)) return { type: 'visibility', value: true };
-
-  if (/^(select|pick|choose|focus|switch to|next|previous)\b/.test(text)) {
-    if (/\bnext\b/.test(text)) return { type: 'select_cycle', dir: 1 };
-    if (/\b(prev|previous)\b/.test(text)) return { type: 'select_cycle', dir: -1 };
-    const target = text.replace(/^(select|pick|choose|focus|switch to)\s*(the|object|model)?\s*/, '').trim();
-    if (target) return { type: 'select', target };
+  // Bulletproof DELETE (works anywhere in sentence, handles pronouns like "delete it")
+  if (/\b(delete|remove|destroy|erase|clear)\b/.test(core)) {
+    if (/\b(all|everything|all objects|the scene)\b/.test(core)) return { type: 'clear_all' };
+    const m = core.match(/\b(?:delete|remove|destroy|erase|clear)\b(.*)$/);
+    const after = (m ? m[1] : '').trim();
+    const target = isPronounTarget(after) ? null : (inlineTarget || after);
+    return { type: 'delete', target };
   }
 
-  if (/\b(bring|add|place|spawn|create|make me|put|generate|drop|load|insert|new)\b/.test(text)) {
-    const slot = extractPlacementSlot(text);
-    const colInfo = extractColorHex(text);
+  if (/\b(duplicate|clone|copy)\b/.test(core)) return { type: 'duplicate', target: inlineTarget };
+  if (/\b(hide|invisible)\b/.test(core) && !/\b(panel|overlay)\b/.test(core)) return { type: 'visibility', value: false, target: inlineTarget };
+  if (/\b(show|unhide)\b/.test(core) && !/\b(panel|overlay|qr|inferno)\b/.test(core)) return { type: 'visibility', value: true, target: inlineTarget };
+
+  // Smart SELECT (works with polite prefixes and hyphenated names)
+  if (/\b(select|pick|choose|focus|switch to)\b/.test(core) || /^(next|previous)\b/.test(core)) {
+    if (/\bnext\b/.test(core)) return { type: 'select_cycle', dir: 1 };
+    if (/\b(prev|previous)\b/.test(core)) return { type: 'select_cycle', dir: -1 };
+    const m = core.match(/\b(?:select|pick|choose|focus|switch to)\b(.*)$/);
+    const after = (m ? m[1] : '').trim();
+    if (after) return { type: 'select', target: inlineTarget || after };
+  }
+
+  // Disambiguate "put it on the left" / "put the rocket in the center" -> MOVE instead of SPAWN
+  const isPutMove = /\bput\b/.test(core) && (/\b(it|this|that)\b/.test(core) || Boolean(inlineTarget));
+  if (isPutMove) {
+    const slot = extractPlacementSlot(core);
+    if (slot !== 'auto') return { type: 'move', slot, target: inlineTarget };
+  }
+
+  if (!isPutMove && /\b(bring|add|place|spawn|create|make me|put|generate|drop|load|insert|new)\b/.test(core)) {
+    const slot = extractPlacementSlot(core);
+    const colInfo = extractColorHex(core);
     let sc = 1.0;
-    if (/\b(tiny|mini|small|little)\b/.test(text)) sc = 0.65;
-    else if (/\b(big|large|huge|giant)\b/.test(text)) sc = 1.45;
+    if (/\b(tiny|mini|small|little)\b/.test(core)) sc = 0.65;
+    else if (/\b(big|large|huge|giant)\b/.test(core)) sc = 1.45;
 
     for (const pr of PRESET_ALIASES) {
-      if (pr.words.some((w) => text.includes(w))) {
+      if (pr.words.some((w) => core.includes(w))) {
         return { type: 'spawn', kind: 'preset', modelId: pr.id, name: pr.name, color: colInfo?.hex || '#22d3ee', sc, slot };
       }
     }
 
     const cleanedForShape = normalizeShapePhrase(
-      text
+      core
         .replace(/\b(bring|add|place|spawn|create|make me|put|generate|drop|load|insert|new|a|an|the|please|me|in|on|at|to|of|with|left|right|front|back|center|middle|side|here|there|board|table)\b/g, ' ')
         .replace(/\s+/g, ' ')
         .trim()
@@ -649,65 +723,70 @@ function parseSingleLocalClause(rawClause) {
     }
   }
 
-  if (/\b(enlarge|bigger|larger|grow|increase size|scale up|zoom in|make it big|double size|double it|twice as big)\b/.test(text)) {
-    const isDouble = /\b(double|twice)\b/.test(text);
-    const pctMatch = text.match(/(\d+(?:\.\d+)?)\s*%/);
+  if (/\b(enlarge|bigger|larger|grow|increase size|scale up|zoom in|make it big|double size|double it|twice as big)\b/.test(core)) {
+    const isDouble = /\b(double|twice)\b/.test(core);
+    const pctMatch = core.match(/(\d+(?:\.\d+)?)\s*%/);
     const mult = isDouble ? 2.0 : (pctMatch ? (1 + parseFloat(pctMatch[1]) / 100) : 1.32);
-    return { type: 'scale', mode: 'mult', value: mult };
+    return { type: 'scale', mode: 'mult', value: mult, target: inlineTarget };
   }
-  if (/\b(shrink|smaller|tiny|decrease size|scale down|zoom out|make it small|half size|half it)\b/.test(text)) {
-    return { type: 'scale', mode: 'mult', value: /\bhalf\b/.test(text) ? 0.5 : 0.74 };
+  if (/\b(shrink|smaller|tiny|decrease size|scale down|zoom out|make it small|half size|half it)\b/.test(core)) {
+    return { type: 'scale', mode: 'mult', value: /\bhalf\b/.test(core) ? 0.5 : 0.74, target: inlineTarget };
   }
-  if (/\b(normal size|original size|default size|reset scale|reset size)\b/.test(text)) return { type: 'scale', mode: 'abs', value: 1.0 };
-  if (/\bscale\b/.test(text)) {
-    const pct = text.match(/(\d+(?:\.\d+)?)\s*(%|percent)/);
-    if (pct) return { type: 'scale', mode: 'abs', value: parseFloat(pct[1]) / 100 };
-    const val = extractNumber(text, null);
-    if (val !== null && val > 0) return { type: 'scale', mode: 'abs', value: val > 5 ? val / 100 : val };
+  if (/\b(normal size|original size|default size|reset scale|reset size)\b/.test(core)) return { type: 'scale', mode: 'abs', value: 1.0, target: inlineTarget };
+  if (/\bscale\b/.test(core)) {
+    const pct = core.match(/(\d+(?:\.\d+)?)\s*(%|percent)/);
+    if (pct) return { type: 'scale', mode: 'abs', value: parseFloat(pct[1]) / 100, target: inlineTarget };
+    const val = extractNumber(core, null);
+    if (val !== null && val > 0) return { type: 'scale', mode: 'abs', value: val > 5 ? val / 100 : val, target: inlineTarget };
   }
 
-  if (/\b(center it|center object|move to center|back to center|put in center)\b/.test(text)) return { type: 'move_center' };
-  if (/\b(move|slide|shift|push|pull|lift|raise|elevate|hover|float|lower|drop|bring closer|push away)\b/.test(text) ||
-      /^(left|right|up|down|forward|back|closer|away)(\s+\d+)?$/.test(text)) {
-    let step = extractNumber(text, 35);
-    if (/\bcm\b/.test(text)) step *= 10;
-    else if (/\b(bit|little|slightly)\b/.test(text)) step = 18;
-    else if (/\b(lot|far|more)\b/.test(text)) step = 60;
+  if (/\b(center it|center object|move to center|back to center|put in center|in the center|to the center)\b/.test(core)) {
+    return { type: 'move_center', target: inlineTarget };
+  }
+
+  if (/\b(move|slide|shift|push|pull|lift|raise|elevate|hover|float|lower|drop|bring closer|push away|position)\b/.test(core) ||
+      /^(left|right|up|down|forward|back|closer|away)(\s+\d+)?$/.test(core)) {
+    let step = extractNumber(core, 40);
+    if (/\bcm\b/.test(core)) step *= 10;
+    else if (/\b(bit|little|slightly)\b/.test(core)) step = 20;
+    else if (/\b(lot|far|more)\b/.test(core)) step = 65;
 
     let rightMm = 0, fwdMm = 0, upMm = 0;
-    if (/\bleft\b/.test(text)) rightMm -= step;
-    if (/\bright\b/.test(text)) rightMm += step;
-    if (/\b(forward|away|farther|further)\b/.test(text)) fwdMm += step;
-    else if (/\bback\b/.test(text) && !/\b(front|closer|near)\b/.test(text)) fwdMm += step;
-    if (/\b(closer|near|front|towards me|toward me|pull)\b/.test(text)) fwdMm -= step;
-    if (/\b(up|lift|raise|higher|elevate|float|hover)\b/.test(text)) upMm += step;
-    if (/\b(down|lower|drop|ground|floor)\b/.test(text)) upMm -= step;
+    if (/\bleft\b/.test(core)) rightMm -= step;
+    if (/\bright\b/.test(core)) rightMm += step;
+    if (/\b(forward|away|farther|further)\b/.test(core)) fwdMm += step;
+    else if (/\bback\b/.test(core) && !/\b(front|closer|near)\b/.test(core)) fwdMm += step;
+    if (/\b(closer|near|front|towards me|toward me|pull)\b/.test(core)) fwdMm -= step;
+    if (/\b(up|lift|raise|higher|elevate|float|hover)\b/.test(core)) upMm += step;
+    if (/\b(down|lower|drop|ground|floor)\b/.test(core)) upMm -= step;
 
-    if (rightMm !== 0 || fwdMm !== 0 || upMm !== 0) return { type: 'move', rightMm, fwdMm, upMm };
+    if (rightMm !== 0 || fwdMm !== 0 || upMm !== 0) {
+      return { type: 'move', rightMm, fwdMm, upMm, target: inlineTarget };
+    }
   }
 
-  if (/\b(stop spinning|pause spin|stop spin|freeze spin|dont spin|don't spin)\b/.test(text)) return { type: 'spin', value: false };
-  if (/\b(start spinning|auto spin|keep spinning|spin it|spin)\b/.test(text) && !/\b(left|right|\d+)\b/.test(text)) return { type: 'spin', value: true };
-  if (/\b(rotate|turn|twist|flip|tilt|spin)\b/.test(text)) {
-    const deg = extractNumber(text, /\b(flip|around)\b/.test(text) ? 180 : 45);
-    if (/\bleft\b|\bcounter/.test(text)) return { type: 'rotate', ry: -deg };
-    if (/\bright\b|\bclockwise/.test(text)) return { type: 'rotate', ry: deg };
-    if (/\b(tilt up|up|back)\b/.test(text)) return { type: 'rotate', rx: -deg };
-    if (/\b(tilt down|down|forward)\b/.test(text)) return { type: 'rotate', rx: deg };
-    return { type: 'rotate', ry: deg };
+  if (/\b(stop spinning|pause spin|stop spin|freeze spin|dont spin|don't spin)\b/.test(core)) return { type: 'spin', value: false, target: inlineTarget };
+  if (/\b(start spinning|auto spin|keep spinning|spin it|spin)\b/.test(core) && !/\b(left|right|\d+)\b/.test(core)) return { type: 'spin', value: true, target: inlineTarget };
+  if (/\b(rotate|turn|twist|flip|tilt|spin)\b/.test(core)) {
+    const deg = extractNumber(core, /\b(flip|around)\b/.test(core) ? 180 : 45);
+    if (/\bleft\b|\bcounter/.test(core)) return { type: 'rotate', ry: -deg, target: inlineTarget };
+    if (/\bright\b|\bclockwise/.test(core)) return { type: 'rotate', ry: deg, target: inlineTarget };
+    if (/\b(tilt up|up|back)\b/.test(core)) return { type: 'rotate', rx: -deg, target: inlineTarget };
+    if (/\b(tilt down|down|forward)\b/.test(core)) return { type: 'rotate', rx: deg, target: inlineTarget };
+    return { type: 'rotate', ry: deg, target: inlineTarget };
   }
-  if (/\b(explode|disassemble|split apart|open up)\b/.test(text)) return { type: 'explode', value: 1 };
-  if (/\b(assemble|reassemble|put back|close up|collapse)\b/.test(text)) return { type: 'explode', value: 0 };
+  if (/\b(explode|disassemble|split apart|open up)\b/.test(core)) return { type: 'explode', value: 1, target: inlineTarget };
+  if (/\b(assemble|reassemble|put back|close up|collapse)\b/.test(core)) return { type: 'explode', value: 0, target: inlineTarget };
 
-  if (/\bwireframe\b/.test(text)) {
-    if (/\b(off|disable|solid)\b/.test(text)) return { type: 'wireframe', value: false };
-    if (/\b(on|enable)\b/.test(text)) return { type: 'wireframe', value: true };
-    return { type: 'wireframe', value: 'toggle' };
+  if (/\bwireframe\b/.test(core)) {
+    if (/\b(off|disable|solid)\b/.test(core)) return { type: 'wireframe', value: false, target: inlineTarget };
+    if (/\b(on|enable)\b/.test(core)) return { type: 'wireframe', value: true, target: inlineTarget };
+    return { type: 'wireframe', value: 'toggle', target: inlineTarget };
   }
-  if (/\b(solid view|solid mode|make it solid)\b/.test(text)) return { type: 'wireframe', value: false };
-  if (/\b(color|colour|paint|make it|change to|turn it)\b/.test(text)) {
-    const col = extractColorHex(text);
-    if (col) return { type: 'color', hex: col.hex, word: col.word };
+  if (/\b(solid view|solid mode|make it solid)\b/.test(core)) return { type: 'wireframe', value: false, target: inlineTarget };
+  if (/\b(color|colour|paint|make it|change to|turn it)\b/.test(core)) {
+    const col = extractColorHex(core);
+    if (col) return { type: 'color', hex: col.hex, word: col.word, target: inlineTarget };
   }
 
   return null;
@@ -727,8 +806,19 @@ function parseLocalTranscript(transcript) {
 }
 
 /* =========================================================================
-   FULL APP + 3D SCENE ACTION EXECUTOR
+   FULL APP + 3D SCENE ACTION EXECUTOR (FLEXIBLE MOVE + AUTO-SELECT + DELETE)
    ========================================================================= */
+function resolveActionTarget(a) {
+  const rawTarget = a.target || a.name || a.object || a.id || null;
+  if (!rawTarget || isPronounTarget(rawTarget)) return getSelectedObj();
+  const found = findObjectByName(rawTarget);
+  if (found) {
+    STATE.selectedId = found.id;
+    return found;
+  }
+  return null;
+}
+
 function executeSpatialActions(actions, { skipUndo = false } = {}) {
   if (!isHost() || !Array.isArray(actions) || !actions.length) return [];
 
@@ -867,19 +957,22 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
     }
 
     if (a.type === 'select') {
-      const target = findObjectByName(a.target);
+      const rawT = a.target || a.name || a.object || a.id || '';
+      const target = findObjectByName(rawT);
       if (target) {
         STATE.selectedId = target.id;
-        renderObjList(); syncSlidersFromSelected(); needSync = true;
+        needSync = true;
         summaries.push(`Selected ${target.name}`);
-      } else summaries.push(`Couldn't find "${a.target}"`);
+      } else {
+        summaries.push(`Couldn't find "${rawT}"`);
+      }
       continue;
     }
     if (a.type === 'select_cycle' && STATE.objects.length > 0) {
       const idx = Math.max(0, STATE.objects.findIndex((o) => o.id === STATE.selectedId));
       const next = STATE.objects[(idx + (a.dir || 1) + STATE.objects.length) % STATE.objects.length];
       STATE.selectedId = next.id;
-      renderObjList(); syncSlidersFromSelected(); needSync = true;
+      needSync = true;
       summaries.push(`Selected ${next.name}`);
       continue;
     }
@@ -891,7 +984,15 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
       continue;
     }
     if (a.type === 'delete') {
-      const target = a.target ? findObjectByName(a.target) : getSelectedObj();
+      const rawT = a.target || a.name || a.object || a.id || '';
+      if (/^(all|everything|all objects)$/i.test(String(rawT).trim())) {
+        STATE.objects.forEach((o) => localBlobCache.delete(o.id));
+        STATE.objects = []; STATE.selectedId = null;
+        needReconcile = true; needSync = true;
+        summaries.push('Cleared all objects');
+        continue;
+      }
+      const target = isPronounTarget(rawT) ? getSelectedObj() : findObjectByName(rawT);
       if (target) {
         const idx = STATE.objects.findIndex((o) => o.id === target.id);
         if (idx !== -1) {
@@ -899,14 +1000,17 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
           STATE.objects.splice(idx, 1);
           if (STATE.selectedId === target.id) STATE.selectedId = STATE.objects[0]?.id || null;
           needReconcile = true; needSync = true;
-          summaries.push(`Removed ${target.name}`);
+          summaries.push(`Deleted ${target.name}`);
         }
+      } else {
+        summaries.push(rawT ? `Couldn't find "${rawT}"` : 'No object to delete');
       }
       continue;
     }
 
-    const sel = getSelectedObj();
-    if (!sel) { summaries.push('No 3D object selected'); continue; }
+    // Auto-select named target (or fall back to currently selected object)
+    const sel = resolveActionTarget(a);
+    if (!sel) { summaries.push('No matching 3D object'); continue; }
 
     if (a.type === 'duplicate') {
       const copy = {
@@ -925,8 +1029,36 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
       sel.px = 0; sel.pz = 0;
       needSync = true; summaries.push(`Centered ${sel.name}`);
     } else if (a.type === 'move') {
-      moveObjRelativeMm(sel, a.rightMm || 0, a.fwdMm || 0, a.upMm || 0);
-      needSync = true; summaries.push(`Moved ${sel.name}`);
+      let moved = false;
+      if (a.slot && a.slot !== 'auto') {
+        const coords = computePlacementSlotCoords(a.slot);
+        if (coords) { sel.px = coords.px; sel.pz = coords.pz; moved = true; }
+      }
+      if (Number.isFinite(a.px) || Number.isFinite(a.py) || Number.isFinite(a.pz) ||
+          Number.isFinite(a.x) || Number.isFinite(a.y) || Number.isFinite(a.z)) {
+        if (Number.isFinite(a.px ?? a.x)) sel.px = clamp(Math.round(a.px ?? a.x), -150, 150);
+        if (Number.isFinite(a.py ?? a.y)) sel.py = clamp(Math.round(a.py ?? a.y), 0, 160);
+        if (Number.isFinite(a.pz ?? a.z)) sel.pz = clamp(Math.round(a.pz ?? a.z), -120, 120);
+        moved = true;
+      }
+      let rMm = Number(a.rightMm ?? a.dx ?? 0) || 0;
+      let fMm = Number(a.fwdMm ?? a.dz ?? 0) || 0;
+      let uMm = Number(a.upMm ?? a.dy ?? 0) || 0;
+      if (a.direction) {
+        const d = String(a.direction).toLowerCase();
+        const dist = Number(a.distance ?? a.amount ?? 40) || 40;
+        if (d.includes('left')) rMm -= dist;
+        if (d.includes('right')) rMm += dist;
+        if (d.includes('back') || d.includes('forward') || d.includes('away')) fMm += dist;
+        if (d.includes('front') || d.includes('closer') || d.includes('near')) fMm -= dist;
+        if (d.includes('up') || d.includes('high')) uMm += dist;
+        if (d.includes('down') || d.includes('low')) uMm -= dist;
+      }
+      if (rMm !== 0 || fMm !== 0 || uMm !== 0) {
+        moveObjRelativeMm(sel, rMm, fMm, uMm);
+        moved = true;
+      }
+      if (moved) { needSync = true; summaries.push(`Moved ${sel.name}`); }
     } else if (a.type === 'scale') {
       const nextSc = a.mode === 'abs' ? Number(a.value) : (sel.sc || 1.0) * Number(a.value || 1.25);
       sel.sc = clamp(+nextSc.toFixed(2), 0.3, 2.5);
@@ -967,7 +1099,7 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
 }
 
 /* =========================================================================
-   FAST GEMINI 3.5 FLASH-LITE ENGINE (MINIMAL THINKING)
+   FAST GEMINI 3.5 FLASH-LITE ENGINE (EXPLICIT MOVE / SELECT / DELETE SCHEMA)
    ========================================================================= */
 function buildSlimAppContext() {
   return {
@@ -977,7 +1109,7 @@ function buildSlimAppContext() {
     board: `${(STATE.boardConfig.sheetW_mm / 10).toFixed(0)}x${(STATE.boardConfig.sheetH_mm / 10).toFixed(0)}cm`,
     panel: STATE.arScreenOn,
     objs: STATE.objects.map((o) => ({
-      n: o.name, sel: o.id === STATE.selectedId, p: [o.px, o.py, o.pz], s: o.sc, c: o.color
+      id: o.id, n: o.name, m: o.modelId, sel: o.id === STATE.selectedId, p: [o.px, o.py, o.pz], s: o.sc, c: o.color
     }))
   };
 }
@@ -986,10 +1118,14 @@ const GEMINI_SYSTEM_INSTRUCTION = `You are SpacialSync AI, a fast voice/chat AR/
 Fix speech-to-text typos ("write"->right, "fear"->sphere, "jairo"->gyro, "off now"/bye->endConversation).
 Return ONLY valid JSON: {"reply":"short 4-14 word reply","actions":[...],"endConversation":false}
 Set "endConversation":true if the user says goodbye, thanks/that's all, off now, stop listening, stop talking, or wraps up.
+IMPORTANT: Any object action can include "target":"exact object name or id" to select & act on it.
 Action types:
 - spawn preset: {"type":"spawn","kind":"preset","modelId":"gyro|pavilion|atom|drone","name":"...","color":"#hex","sc":1,"slot":"auto|center|left|right|front|back","count":1}
 - spawn shape: {"type":"spawn","kind":"text3d","shape":"sphere|cube|cylinder|cone|torus|pyramid|icosahedron|table|chair|house|tree|rocket|snowman","mat":"matte|metal|glass|glow","name":"...","color":"#hex","sc":1,"slot":"auto|center|left|right|front|back","count":1}
-- object: select(target), select_cycle(dir), move(rightMm,fwdMm,upMm), move_center, scale(mode:"mult|abs",value), rotate(rx,ry,rz), spin(value), explode(value:0|1), wireframe(value), color(hex,word), visibility(value), duplicate, delete(target), clear_all, undo, reset_obj, reset_all
+- select: {"type":"select","target":"Gyro-Core"} or {"type":"select_cycle","dir":1}
+- move: {"type":"move","target":"optional name","rightMm":40,"fwdMm":0,"upMm":0} OR {"type":"move","target":"optional","slot":"left|right|front|back|center"} OR {"type":"move","px":0,"py":40,"pz":0}
+- delete: {"type":"delete","target":"optional name (omit to delete selected)"} OR {"type":"clear_all"}
+- object: move_center, scale(mode:"mult|abs",value,target), rotate(rx,ry,rz,target), spin(value,target), explode(value:0|1,target), wireframe(value,target), color(hex,word,target), visibility(value,target), duplicate(target), undo, reset_obj(target), reset_all
 - app: panel(action:"open|close|recenter|next|prev|keyboard"), mode(value:"sim|ar|vr|xr"), sim_drag(value:"orbit|edit"), tool(name:"gestures|ai_depth|flip_cam|qr",value:true|false), tool(name:"inferno",value:"off|pip|split|overlay"), overlay(value), gravity(value), board(preset:"tab|a4|a3|table|fullscreen_open|fullscreen_close").`;
 
 function getCachedModelId() {
@@ -1046,7 +1182,7 @@ async function callGeminiInteractive(userMessage, apiKey, historyTurns = [], { t
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
     const attemptCall = async (useMinimalThinking) => {
-      const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: 180 };
+      const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: 200 };
       if (useMinimalThinking) generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
       return fetch(url, {
         method: 'POST',
@@ -1114,7 +1250,6 @@ async function callGeminiInteractive(userMessage, apiKey, historyTurns = [], { t
   }
   throw lastErr || new Error('Gemini request failed');
 }
-
 /* =========================================================================
    VOICE AI CONTROLLER: BACKOFF-PROTECTED MIC + IDEMPOTENT UI MOUNT
    ========================================================================= */
@@ -1130,11 +1265,10 @@ export const VoiceAI = (() => {
   let processingAI = false;
   let speakingNow = false;
 
-  // Preferences
   let autoFollowUp = true;
   let greetingEnabled = true;
   let speakReplies = true;
-  let chat3DEnabled = false;       // OFF by default so AR viewport stays unobstructed
+  let chat3DEnabled = false;
   let brainMode = 'hybrid';
   let connectedModel = getCachedModelId();
   let greetingIdx = 0;
@@ -1228,7 +1362,6 @@ export const VoiceAI = (() => {
     } catch (_) {}
   }
 
-  // Non-blocking mobile-safe TTS (never stalls the UI or mic for > 1.4s)
   function speakTextAsync(msg, { force = false, maxWaitMs = 1400 } = {}) {
     return new Promise((resolve) => {
       if ((!speakReplies && !force) || !msg || typeof window === 'undefined' || !window.speechSynthesis) {
@@ -1665,8 +1798,6 @@ export const VoiceAI = (() => {
         } else if (err === 'audio-capture') {
           endConversationSession('Microphone unavailable');
           toast('No microphone available on this device', 'err');
-        } else if (err === 'aborted' || err === 'no-speech') {
-          // Handled cleanly with exponential backoff in r.onend
         }
       };
 
@@ -1684,13 +1815,9 @@ export const VoiceAI = (() => {
         updateVoiceUI();
 
         if (conversationActive && autoFollowUp && !processingAI && !speakingNow && isHost()) {
-          if (!gotAnySpeechThisTurn) {
-            consecutiveEmptyTurns++;
-          } else {
-            consecutiveEmptyTurns = 0;
-          }
+          if (!gotAnySpeechThisTurn) consecutiveEmptyTurns++;
+          else consecutiveEmptyTurns = 0;
 
-          // Prevent tight mic-restart storms on mobile when camera/audio focus conflicts or room is silent
           if (consecutiveEmptyTurns >= MAX_EMPTY_FOLLOWUP_CYCLES) {
             endConversationSession('Paused (no speech) — tap here to resume');
             showLivePill('🎙️ Mic paused — tap here to speak again', 'ai', 6000);
@@ -1880,7 +2007,7 @@ export const VoiceAI = (() => {
       }
     }
 
-    const hint = 'Try "add gold rocket", "enlarge", "switch to AR", or add your free Gemini key in Voice AI tab.';
+    const hint = 'Try "add gold rocket", "move rocket left", "delete it", or add your free Gemini key in Voice AI tab.';
     pushChatBubble('bot', hint, { model: 'Local' });
     VoiceChat3D.setState({ status: 'idle', liveRole: 'ai', liveText: hint }, { immediate: true });
     showLivePill('Didn’t catch that — try again or say "off now"', 'rec', 2400);
@@ -2060,11 +2187,10 @@ export const VoiceAI = (() => {
 
         <div class="ai-sugg-row no-scroll">
           <button type="button" class="ai-sugg-btn" data-prompt="Add a gold rocket on the left">+ Gold Rocket</button>
-          <button type="button" class="ai-sugg-btn" data-prompt="Make it bigger and stop spinning">Bigger + Stop Spin</button>
+          <button type="button" class="ai-sugg-btn" data-prompt="Move rocket right">Move Rocket Right</button>
+          <button type="button" class="ai-sugg-btn" data-prompt="Select gyro core">Select Gyro</button>
+          <button type="button" class="ai-sugg-btn" data-prompt="Delete it">Delete Selected</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Switch to AR view">Switch to AR</button>
-          <button type="button" class="ai-sugg-btn" data-prompt="Open AR panel">Open AR Panel</button>
-          <button type="button" class="ai-sugg-btn" data-prompt="Change board to A3">Board A3</button>
-          <button type="button" class="ai-sugg-btn" data-prompt="What is on my board right now?">Ask AI Status</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Undo">Undo</button>
         </div>
 
