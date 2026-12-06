@@ -25,7 +25,6 @@ function setBtnLbl(el, text) {
   else el.textContent = text;
 }
 
-// Ensure iOS Safari inline video playback attributes are always set
 if (camVideo) {
   camVideo.setAttribute('playsinline', '');
   camVideo.setAttribute('webkit-playsinline', '');
@@ -59,7 +58,6 @@ try {
   pmrem.dispose();
 } catch (_) {}
 
-// Initialize universal WebGL2 real-world depth occlusion pre-pass (shared by AI Depth & WebXR)
 DepthOcclusion.init(scene);
 
 export const stereoCam = new THREE.StereoCamera();
@@ -70,7 +68,6 @@ controls.enableDamping = true;
 controls.dampingFactor = 0.08;
 controls.target.set(0, 0.04, 0);
 
-// Soft Ambient Fill + Rim Light
 scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x0f172a, 0.92));
 const rimLight = new THREE.DirectionalLight(0x22d3ee, 0.48);
 rimLight.position.set(-1.4, 1.1, -1.4);
@@ -79,7 +76,6 @@ scene.add(rimLight);
 export const anchorGroup = new THREE.Group();
 scene.add(anchorGroup);
 
-// Board-Anchored Shadow-Casting Key Light
 const shadowKeyLight = new THREE.DirectionalLight(0xffffff, 1.32);
 shadowKeyLight.position.set(0.28, 0.68, 0.32);
 shadowKeyLight.castShadow = true;
@@ -96,7 +92,6 @@ anchorGroup.add(shadowTarget);
 shadowKeyLight.target = shadowTarget;
 anchorGroup.add(shadowKeyLight);
 
-// Invisible AR Ground Contact Shadow Catcher
 const arShadowMat = new THREE.ShadowMaterial({ opacity: 0.36, depthWrite: false });
 const arShadowCatcher = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.95), arShadowMat);
 arShadowCatcher.rotation.x = -Math.PI / 2;
@@ -121,7 +116,6 @@ selectionRing.rotation.x = -Math.PI / 2;
 selectionRing.position.y = 0.0012;
 anchorGroup.add(selectionRing);
 
-// Floating mini hint pill for 3D View Edit / Hand Edit
 const editHintPill = document.createElement('div');
 editHintPill.id = 'sim-edit-hint';
 editHintPill.style.cssText = [
@@ -132,7 +126,6 @@ editHintPill.style.cssText = [
 ].join(';');
 $('top-hud')?.appendChild(editHintPill);
 
-// Phase 1 Hand Occlusion Spheres
 export const handOcclGroup = new THREE.Group();
 handOcclGroup.visible = false;
 camera.add(handOcclGroup);
@@ -151,7 +144,7 @@ export const handJointMeshes = Array.from({ length: 21 }, () => {
    ========================================================================= */
 const MAX_UNDO_STEPS = 20;
 const undoStack = [];
-let arTouchMode = 'spin'; // 'spin' | 'move' for 1-finger drag inside AR / Spatial XR
+let arTouchMode = 'spin';
 let arTouchBar = null;
 let btnArSpin = null;
 let btnArMove = null;
@@ -224,9 +217,7 @@ function updateUndoButtonsUI() {
   });
 }
 
-// Auto-mount Undo + Reset All in Objects tab AND Thumb-Zone AR Touch Bar above bottom drawer
 function mountUpgrade4TouchUI() {
-  // 1. Add Undo + Reset All beside Reset Selected in Tab 1
   const resetSelBtn = $('btn-obj-reset');
   if (resetSelBtn && resetSelBtn.parentElement && !$('btn-obj-undo')) {
     const grp = document.createElement('div');
@@ -252,18 +243,15 @@ function mountUpgrade4TouchUI() {
     grp.appendChild(resetSelBtn);
     grp.appendChild(btnResetAll);
 
-    // Record undo snapshot before Reset Selected runs
     resetSelBtn.addEventListener('click', () => pushUndoSnapshot(), { capture: true });
   }
 
-  // Record undo snapshot before manual slider drags
   $('sel-controls')?.addEventListener('pointerdown', (e) => {
     if (e.target && (e.target.tagName === 'INPUT' || e.target.closest('.swatch') || e.target.closest('button'))) {
       pushUndoSnapshot();
     }
   }, { capture: true });
 
-  // 2. Thumb-Zone AR / Spatial XR Touch Bar docked cleanly right above .drawer-box
   const bottomDrawer = $('bottom-drawer');
   if (bottomDrawer && !$('ar-touch-bar')) {
     bottomDrawer.style.flexDirection = 'column';
@@ -779,7 +767,6 @@ export function rotateObjectCameraRelative(sel, dYawRad, dPitchRad, dRollRad = 0
   sel.rz = wrapDeg(THREE.MathUtils.radToDeg(_tmpEuler.z));
 }
 
-// Slides object cleanly flat along the ChArUco board / ARCore table plane from ANY viewing angle!
 export function moveObjectCameraRelativeXZ(sel, dxPx, dyPx) {
   if (!sel) return;
   const activeCam = getActiveRenderCamera();
@@ -791,7 +778,6 @@ export function moveObjectCameraRelativeXZ(sel, dxPx, dyPx) {
   anchorGroup.getWorldPosition(_anchorWorldPos);
   anchorGroup.getWorldQuaternion(_invAnchorQ).invert();
 
-  // Transform camera Right, Forward & Up into anchorGroup's local board space
   _camRight.set(1, 0, 0).applyQuaternion(_camWorldQ).applyQuaternion(_invAnchorQ);
   _camRight.y = 0;
   if (_camRight.lengthSq() < 1e-4) _camRight.set(1, 0, 0);
@@ -800,7 +786,6 @@ export function moveObjectCameraRelativeXZ(sel, dxPx, dyPx) {
   _camFwd.set(0, 0, -1).applyQuaternion(_camWorldQ).applyQuaternion(_invAnchorQ);
   _camFwd.y = 0;
   if (_camFwd.lengthSq() < 0.04) {
-    // Camera is looking straight down vertically -> use camera Up projected onto board plane
     _camFwd.set(0, 1, 0).applyQuaternion(_camWorldQ).applyQuaternion(_invAnchorQ);
     _camFwd.y = 0;
   }
@@ -892,6 +877,7 @@ export function resetIOSGyroHold() {
   gyroHolding = false;
   STATE.arLocked = false;
   STATE.hasSmoothPose = false;
+  resetPoseStabilizer();
   updateVisibilityGate();
   toast('Point camera at your ChArUco board to re-lock!', 'info');
 }
@@ -1121,6 +1107,7 @@ export async function startARCam() {
   if (!ok) { switchToSim(); return false; }
   STATE.mode = 'ar';
   STATE.arLocked = false; STATE.hasSmoothPose = false; STATE.poseSoftLocked = false;
+  resetPoseStabilizer();
   controls.enabled = false;
   camera.position.set(0, 0, 0); camera.quaternion.identity();
   updateCameraProjection();
@@ -1141,6 +1128,7 @@ export async function startVRMode() {
   DepthOcclusion.setInfernoMode('off');
 
   STATE.mode = 'vr';
+  resetPoseStabilizer();
   controls.enabled = false;
   camera.position.set(0, 0, 0); camera.quaternion.identity();
   updateCameraProjection();
@@ -1197,6 +1185,7 @@ export function switchToSim() {
   iosSpatialActive = false;
   hasGyroAnchor = false;
   gyroHolding = false;
+  resetPoseStabilizer();
   DepthOcclusion.setInfernoMode('off');
 
   STATE.mode = 'sim'; STATE.poseSoftLocked = false;
@@ -1242,7 +1231,6 @@ export function toggleOverlay() {
   if (!STATE.overlayOn) ovCtx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
 }
 
-// Double-tap anywhere or press Esc to exit Zero-Button VR Mode
 window.addEventListener('pointerdown', (e) => {
   if (STATE.mode !== 'vr') return;
   const now = performance.now();
@@ -1289,7 +1277,6 @@ function ensureGestureUndoSaved() {
 glCanvas.addEventListener('pointerdown', (e) => {
   if (!isHost() || STATE.mode === 'vr' || STATE.arScreenOn) return;
 
-  // Track single-tap for Tap-to-Select (works in 3D Orbit, 3D Edit, AR, iOS XR & ARCore XR)
   if (activePointers.size === 0) {
     tapStart = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: false };
     gestureUndoSaved = false;
@@ -1334,7 +1321,6 @@ glCanvas.addEventListener('pointermove', (e) => {
   const dy = e.clientY - prev.y;
   activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-  // Wait until user actually moves past tap threshold before mutating single-finger drag
   if (activePointers.size === 1 && tapStart && !tapStart.moved) return;
 
   const sel = getSelectedObj();
@@ -1352,7 +1338,6 @@ glCanvas.addEventListener('pointermove', (e) => {
       if (arTouchMode === 'move' || e.shiftKey || e.buttons === 2) {
         moveObjectCameraRelativeXZ(sel, dx, dy);
       } else {
-        // Grounded Y-axis spin keeps holograms seated cleanly on their contact shadow
         bakeAutoSpinIfNeeded(sel);
         sel.ry = wrapDeg((sel.ry || 0) + dx * 0.75);
       }
@@ -1438,6 +1423,75 @@ export function onResize() {
 window.addEventListener('resize', onResize);
 
 /* =========================================================================
+   LAYERS 2, 3 & 4: 1€ ADAPTIVE VELOCITY FILTER + DEADZONE + CONFIDENCE
+   ========================================================================= */
+function oneEuroAlpha(cutoffHz, dtSec) {
+  const tau = 1.0 / (2.0 * Math.PI * Math.max(0.05, cutoffHz));
+  return 1.0 / (1.0 + tau / Math.max(0.004, dtSec));
+}
+
+class OneEuroScalar {
+  constructor(minCutoff, beta, dCutoff = 1.5) {
+    this.minCutoff = minCutoff;
+    this.beta = beta;
+    this.dCutoff = dCutoff;
+    this.x = 0;
+    this.dx = 0;
+    this.ready = false;
+  }
+  reset(val = 0) {
+    this.x = val;
+    this.dx = 0;
+    this.ready = true;
+  }
+  clear() {
+    this.ready = false;
+    this.dx = 0;
+  }
+  filter(val, dtSec, confWeight = 1.0) {
+    if (!this.ready) {
+      this.reset(val);
+      return val;
+    }
+    const rawDx = (val - this.x) / dtSec;
+    const aD = oneEuroAlpha(this.dCutoff, dtSec);
+    this.dx += (rawDx - this.dx) * aD;
+
+    const cutoff = this.minCutoff + this.beta * Math.abs(this.dx);
+    const a = clamp(oneEuroAlpha(cutoff, dtSec) * confWeight, 0.02, 0.85);
+    this.x += (val - this.x) * a;
+    return this.x;
+  }
+}
+
+const poseStabilizer = {
+  // Anisotropic tuning: tighter stillness on depth Z (3x noisier in planar PnP) than X/Y
+  fx: new OneEuroScalar(0.80, 9.5, 1.5),
+  fy: new OneEuroScalar(0.80, 9.5, 1.5),
+  fz: new OneEuroScalar(0.42, 6.2, 1.2),
+  qFiltered: new THREE.Quaternion(),
+  qVel: 0,
+  qReady: false,
+  lastTs: 0,
+  lastBoardTs: 0,
+  tmpFilteredPos: new THREE.Vector3(),
+  tmpUp: new THREE.Vector3(),
+  tmpToCam: new THREE.Vector3(),
+  tmpAlign: new THREE.Quaternion(),
+  tmpIdQ: new THREE.Quaternion(),
+  flipX180: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI)
+};
+
+export function resetPoseStabilizer() {
+  poseStabilizer.fx.clear();
+  poseStabilizer.fy.clear();
+  poseStabilizer.fz.clear();
+  poseStabilizer.qReady = false;
+  poseStabilizer.qVel = 0;
+  poseStabilizer.lastTs = 0;
+}
+
+/* =========================================================================
    IMU GRAVITY LOCK, 3-DOF GYRO QUATERNION & 360° SCANNER
    ========================================================================= */
 function handleOrientation(e) {
@@ -1502,22 +1556,104 @@ export async function toggleGravity() {
 }
 
 export function applyPoseFusion(rawPos, rawQuat) {
+  const now = performance.now();
   const q = rawQuat.clone();
-  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q).normalize();
-  const toCam = rawPos.clone().negate().normalize();
+
+  // Keep board normal consistently facing the camera
+  const up = poseStabilizer.tmpUp.set(0, 1, 0).applyQuaternion(q).normalize();
+  const toCam = poseStabilizer.tmpToCam.copy(rawPos).negate().normalize();
   if (up.dot(toCam) < -0.05) {
-    q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI));
+    q.multiply(poseStabilizer.flipX180);
     up.set(0, 1, 0).applyQuaternion(q).normalize();
   }
+
+  // Optional IMU Gravity Z-Axis stabilization
   if (STATE.gravityOn && STATE.imuHasReading && up.dot(STATE.imuUpCam) > 0.25) {
-    const align = new THREE.Quaternion().setFromUnitVectors(up, STATE.imuUpCam);
-    q.premultiply(new THREE.Quaternion().identity().slerp(align, 0.3)).normalize();
+    poseStabilizer.tmpAlign.setFromUnitVectors(up, STATE.imuUpCam);
+    q.premultiply(poseStabilizer.tmpIdQ.identity().slerp(poseStabilizer.tmpAlign, 0.32)).normalize();
   }
-  if (!STATE.hasSmoothPose) { STATE.smoothPos.copy(rawPos); STATE.smoothQuat.copy(q); STATE.hasSmoothPose = true; }
-  else {
-    const a = STATE.smoothPos.distanceTo(rawPos) > 0.18 ? 0.16 : 0.36;
-    STATE.smoothPos.lerp(rawPos, a); STATE.smoothQuat.slerp(q, a);
+
+  // Force clean reset if board dimensions changed
+  const boardChanged = poseStabilizer.lastBoardTs !== (STATE.boardConfig.updatedAt || 0);
+  if (boardChanged) {
+    resetPoseStabilizer();
+    poseStabilizer.lastBoardTs = STATE.boardConfig.updatedAt || 0;
   }
+
+  const gapMs = poseStabilizer.lastTs > 0 ? (now - poseStabilizer.lastTs) : 9999;
+  const canSmoothResume = !boardChanged && poseStabilizer.qReady && gapMs < 950 && STATE.smoothPos.distanceTo(rawPos) < 0.28;
+
+  if (!STATE.hasSmoothPose && !canSmoothResume) {
+    poseStabilizer.fx.reset(rawPos.x);
+    poseStabilizer.fy.reset(rawPos.y);
+    poseStabilizer.fz.reset(rawPos.z);
+    poseStabilizer.qFiltered.copy(q);
+    poseStabilizer.qVel = 0;
+    poseStabilizer.qReady = true;
+    poseStabilizer.lastTs = now;
+    STATE.smoothPos.copy(rawPos);
+    STATE.smoothQuat.copy(q);
+    STATE.hasSmoothPose = true;
+    return;
+  }
+
+  const dtSec = clamp(gapMs / 1000, 0.008, 0.12);
+  poseStabilizer.lastTs = now;
+
+  // LAYER 4: Marker-Confidence Weighting & Single-Frame Spike Guard
+  const mCnt = Math.max(1, STATE.markerCount || 1);
+  let conf = mCnt >= 6 ? 1.0 : mCnt >= 3 ? 0.86 : mCnt === 2 ? 0.62 : 0.36;
+
+  const jumpM = STATE.smoothPos.distanceTo(rawPos);
+  const dotQ = clamp(Math.abs(STATE.smoothQuat.dot(q)), 0, 1);
+  const jumpDeg = THREE.MathUtils.radToDeg(2 * Math.acos(dotQ));
+
+  if (mCnt <= 2 && (jumpM > 0.12 || jumpDeg > 18)) {
+    conf *= 0.24; // Suppress weak 1-2 marker flicker spikes
+  } else if (jumpM > 0.22) {
+    conf *= 0.45;
+  }
+
+  // LAYER 2: 1€ Adaptive Velocity Filter (Anisotropic Position + Quaternion)
+  const fx = poseStabilizer.fx.filter(rawPos.x, dtSec, conf);
+  const fy = poseStabilizer.fy.filter(rawPos.y, dtSec, conf);
+  const fz = poseStabilizer.fz.filter(rawPos.z, dtSec, conf);
+  poseStabilizer.tmpFilteredPos.set(fx, fy, fz);
+
+  const qDot = clamp(Math.abs(poseStabilizer.qFiltered.dot(q)), 0, 1);
+  const angRad = 2 * Math.acos(qDot);
+  const rawOmega = angRad / dtSec;
+  const aVel = oneEuroAlpha(1.4, dtSec);
+  poseStabilizer.qVel += (rawOmega - poseStabilizer.qVel) * aVel;
+  const rotCutoff = 0.50 + 4.2 * poseStabilizer.qVel;
+  const aRot = clamp(oneEuroAlpha(rotCutoff, dtSec) * conf, 0.025, 0.80);
+  poseStabilizer.qFiltered.slerp(q, aRot).normalize();
+
+  // LAYER 3: Soft Micro-Deadzone ("Physical Weight" Sit-Lock on Table)
+  const posDelta = STATE.smoothPos.distanceTo(poseStabilizer.tmpFilteredPos);
+  let posBlend = 1.0;
+  if (posDelta < 0.0012) {
+    const r = posDelta / 0.0012;
+    posBlend = 0.04 + 0.14 * r * r;
+  } else if (posDelta < 0.0036) {
+    const r = (posDelta - 0.0012) / 0.0024;
+    posBlend = 0.18 + 0.82 * r;
+  }
+
+  const sDot = clamp(Math.abs(STATE.smoothQuat.dot(poseStabilizer.qFiltered)), 0, 1);
+  const rotDeltaDeg = THREE.MathUtils.radToDeg(2 * Math.acos(sDot));
+  let rotBlend = 1.0;
+  if (rotDeltaDeg < 0.45) {
+    const r = rotDeltaDeg / 0.45;
+    rotBlend = 0.04 + 0.14 * r * r;
+  } else if (rotDeltaDeg < 1.35) {
+    const r = (rotDeltaDeg - 0.45) / 0.90;
+    rotBlend = 0.18 + 0.82 * r;
+  }
+
+  STATE.smoothPos.lerp(poseStabilizer.tmpFilteredPos, posBlend);
+  STATE.smoothQuat.slerp(poseStabilizer.qFiltered, rotBlend).normalize();
+  STATE.hasSmoothPose = true;
 }
 
 export function rebuildAnchorDots() {
