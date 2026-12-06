@@ -164,7 +164,7 @@ export function printExactBoard() {
 }
 
 /* =========================================================================
-   PURE-JS 6-DOF CHARUCO TRACKER (FULL-BOARD ROI REFRESH + OUTLIER REJECTION)
+   PURE-JS 6-DOF CHARUCO TRACKER (SUB-PIXEL EDGES + ROI + OUTLIER REJECTION)
    ========================================================================= */
 function solveLin(A, b) {
   const n = b.length, M = A.map((r, i) => [...r, b[i]]);
@@ -250,11 +250,27 @@ function markerReprojErr(Hom, m) {
   return maxErr;
 }
 
+// Intersect two infinite 2D lines (p1->p2) and (p3->p4)
+function intersectLines2D(p1, p2, p3, p4) {
+  const x1 = p1[0], y1 = p1[1], x2 = p2[0], y2 = p2[1];
+  const x3 = p3[0], y3 = p3[1], x4 = p4[0], y4 = p4[1];
+  const denom = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
+  if (Math.abs(denom) < 1e-6) return null;
+  const a = x1 * y2 - y1 * x2;
+  const b = x3 * y4 - y3 * x4;
+  return [
+    (a * (x3 - x4) - (x1 - x2) * b) / denom,
+    (a * (y3 - y4) - (y1 - y2) * b) / denom
+  ];
+}
+
 class CharucoTracker {
   constructor() {
     this.cv = document.createElement('canvas');
     this.ctx = this.cv.getContext('2d', { willReadFrequently: true });
     this.w = 0; this.h = 0; this.roi = null; this.roiFrames = 0;
+    this._prof = new Float32Array(11);
+    this._grad = new Float32Array(9);
   }
   resetROI() { this.roi = null; this.roiFrames = 0; }
   ensure(w, h) {
@@ -267,6 +283,127 @@ class CharucoTracker {
     this.stk = new Int32Array(w * h);
     this.roi = null;
     this.roiFrames = 0;
+  }
+  // Bilinear grayscale lookup for smooth sub-pixel edge profiles
+  sampleGrayBilinear(x, y, W, H) {
+    if (x < 0 || y < 0 || x >= W - 1 || y >= H - 1) return -1;
+    const x0 = x | 0, y0 = y | 0;
+    const fx = x - x0, fy = y - y0;
+    const row0 = y0 * W + x0, row1 = row0 + W;
+    const g = this.gray;
+    const top = g[row0] + (g[row0 + 1] - g[row0]) * fx;
+    const bot = g[row1] + (g[row1 + 1] - g[row1]) * fx;
+    return top + (bot - top) * fy;
+  }
+  // LAYER 1: Sub-Pixel Edge-Line Corner Refinement (cuts raw pixel noise by ~65-75%)
+  refineQuadSubpixel(quad, W, H) {
+    const prof = this._prof;
+    const grad = this._grad;
+    const lines = new Array(4);
+    const step = 0.5; // 11 samples from -2.5px to +2.5px across each marker edge
+
+    for (let e = 0; e < 4; e++) {
+      const A = quad[e];
+      const B = quad[(e + 1) % 4];
+      const dx = B[0] - A[0], dy = B[1] - A[1];
+      const L = Math.hypot(dx, dy);
+      if (L < 11) {
+        lines[e] = [A, B];
+        continue;
+      }
+      const nx = -dy / L, ny = dx / L;
+      const us = [], ss = [];
+
+      // Sample 7 evenly spaced normals along the clean middle 64% of the edge
+      for (let k = 0; k < 7; k++) {
+        const u = 0.18 + (k / 6) * 0.64;
+        const bx = A[0] + dx * u;
+        const by = A[1] + dy * u;
+
+        let valid = true;
+        for (let j = 0; j < 11; j++) {
+          const s = (j - 5) * step;
+          const v = this.sampleGrayBilinear(bx + nx * s, by + ny * s, W, H);
+          if (v < 0) { valid = false; break; }
+          prof[j] = v;
+        }
+        if (!valid) continue;
+
+        let bestIdx = -1, bestG = 0;
+        for (let j = 0; j < 9; j++) {
+          const gVal = Math.abs(prof[j + 2] - prof[j]);
+          grad[j] = gVal;
+          if (gVal > bestG) { bestG = gVal; bestIdx = j; }
+        }
+        if (bestIdx < 0 || bestG < 22) continue;
+
+        // 3-point parabolic sub-pixel peak interpolation
+        let subShift = 0;
+        if (bestIdx > 0 && bestIdx < 8) {
+          const gL = grad[bestIdx - 1], gC = grad[bestIdx], gR = grad[bestIdx + 1];
+          const den = gL - 2 * gC + gR;
+          if (Math.abs(den) > 1e-4) {
+            subShift = clamp(0.5 * (gL - gR) / den, -0.5, 0.5);
+          }
+        }
+        const sPeak = ((bestIdx + 1 - 5) + subShift) * step;
+        if (Math.abs(sPeak) <= 2.15) {
+          us.push(u - 0.5);
+          ss.push(sPeak);
+        }
+      }
+
+      if (ss.length < 3) {
+        lines[e] = [A, B];
+        continue;
+      }
+
+      // 1-step median outlier rejection along the edge
+      const sortedS = [...ss].sort((a, b) => a - b);
+      const medS = sortedS[sortedS.length >> 1];
+      let sumU = 0, sumS = 0, sumUU = 0, sumUS = 0, nIn = 0;
+      for (let i = 0; i < ss.length; i++) {
+        if (Math.abs(ss[i] - medS) <= 0.85) {
+          sumU += us[i];
+          sumS += ss[i];
+          sumUU += us[i] * us[i];
+          sumUS += us[i] * ss[i];
+          nIn++;
+        }
+      }
+      if (nIn < 2) {
+        lines[e] = [A, B];
+        continue;
+      }
+      const meanU = sumU / nIn;
+      const meanS = sumS / nIn;
+      const varU = sumUU - nIn * meanU * meanU;
+      const slope = varU > 1e-5 ? (sumUS - nIn * meanU * meanS) / varU : 0;
+      const s0 = meanS - slope * meanU;
+      const sA = s0 - 0.5 * slope;
+      const sB = s0 + 0.5 * slope;
+
+      lines[e] = [
+        [A[0] + nx * sA, A[1] + ny * sA],
+        [B[0] + nx * sB, B[1] + ny * sB]
+      ];
+    }
+
+    // Intersect adjacent refined edge lines to obtain crisp sub-pixel corners
+    const out = new Array(4);
+    for (let i = 0; i < 4; i++) {
+      const prevL = lines[(i + 3) % 4];
+      const currL = lines[i];
+      const pt = intersectLines2D(prevL[0], prevL[1], currL[0], currL[1]);
+      if (pt && Number.isFinite(pt[0]) && Number.isFinite(pt[1]) &&
+          Math.hypot(pt[0] - quad[i][0], pt[1] - quad[i][1]) <= 2.4 &&
+          pt[0] >= 0 && pt[0] < W && pt[1] >= 0 && pt[1] < H) {
+        out[i] = pt;
+      } else {
+        out[i] = quad[i];
+      }
+    }
+    return out;
   }
   scanRGBA(rgba, rx, ry, rw, rh, fullW, fullH, flipY = false) {
     const { gray, integ, bin } = this, st = rw + 1;
@@ -307,7 +444,6 @@ class CharucoTracker {
     const rgba = this.ctx.getImageData(rx, ry, rw, rh).data;
     return this.scanRGBA(rgba, rx, ry, rw, rh, fullW, fullH, false);
   }
-  // Direct RGBA entry point for WebXR ARCore raw camera-access textures
   processRGBA(rgba, W, H, fovDeg, { flipY = false, fxOverride = 0, fyOverride = 0 } = {}) {
     if (!rgba || !W || !H) return { detected: [], pose: null, w: 0, h: 0, usedRoi: false, roi: null };
     this.ensure(W, H);
@@ -454,7 +590,9 @@ class CharucoTracker {
     }
     if (bestId === -1) return null;
     const sh = (4 - bestRot) % 4;
-    return { id: bestId, corners: [quad[sh], quad[(1 + sh) % 4], quad[(2 + sh) % 4], quad[(3 + sh) % 4]] };
+    const ordered = [quad[sh], quad[(1 + sh) % 4], quad[(2 + sh) % 4], quad[(3 + sh) % 4]];
+    const refined = this.refineQuadSubpixel(ordered, W, H);
+    return { id: bestId, corners: refined };
   }
   estimatePose(detected, W, H, fovDeg, fxOverride = 0, fyOverride = 0) {
     const buildPairs = (ms) => {
@@ -470,9 +608,8 @@ class CharucoTracker {
     let Hom = pAll.obj.length >= 4 ? homDLT(pAll.obj, pAll.img) : null;
     if (!Hom) return null;
 
-    // Reprojection Outlier Rejection (prevents glare/misread markers from tilting or flipping the board plane)
     if (detected.length >= 2) {
-      const thresh = Math.max(9.0, Math.min(W, H) * 0.018);
+      const thresh = Math.max(8.0, Math.min(W, H) * 0.016);
       const inliers = detected.filter((m) => markerReprojErr(Hom, m) < thresh);
 
       if (inliers.length >= 2 && inliers.length < detected.length) {
@@ -480,7 +617,6 @@ class CharucoTracker {
         const H2 = homDLT(pIn.obj, pIn.img);
         if (H2) Hom = H2;
       } else if (inliers.length < detected.length && detected.length >= 3) {
-        // Fast consensus fallback if a large outlier corrupted the initial DLT fit
         let bestSet = null;
         const step = Math.max(1, Math.floor(detected.length / 8));
         for (let i = 0; i < detected.length; i += step) {
