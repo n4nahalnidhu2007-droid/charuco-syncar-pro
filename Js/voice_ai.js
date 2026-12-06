@@ -5,7 +5,7 @@ import {
 } from './state.js';
 import { applyBoardConfig } from './charuco.js';
 import {
-  scene, camera, renderer, anchorGroup,
+  scene, camera, renderer, anchorGroup, objectRuntimes,
   parseText3D, addSceneObject, reconcileSceneObjects,
   renderObjList, syncSlidersFromSelected,
   pushUndoSnapshot, undoSceneAction, resetAllSceneObjects,
@@ -15,7 +15,7 @@ import { SpatialOS, toggleARScreen } from './spatial_ai.js';
 import { DepthOcclusion } from './depth_occlusion.js';
 import { AIDepthEngine } from './ai_depth.js';
 
-const VOICE_PREFS_KEY = 'spacialsync_voice_prefs_v5';
+const VOICE_PREFS_KEY = 'spacialsync_voice_prefs_v6';
 const GEMINI_KEY_STORAGE = 'spacialsync_gemini_key_v1';
 const GEMINI_MODEL_CACHE_KEY = 'spacialsync_gemini_model_v2';
 
@@ -139,300 +139,196 @@ function getActiveCam() {
 }
 
 /* =========================================================================
-   TRANSPARENT 3D FLOATING VOICE CHAT (OPTIONAL, NON-BLOCKING, 4 FPS THROTTLED)
+   HOLO-BUDDY: PROCEDURAL 3D FLYING AI COMPANION (ZERO-GC, NON-RAYCASTABLE)
    ========================================================================= */
-const VoiceChat3D = (() => {
-  const group = new THREE.Group();
-  group.visible = false;
-  scene.add(group);
+const VoiceBuddy3D = (() => {
+  const root = new THREE.Group();
+  root.visible = false;
+  anchorGroup.add(root);
 
-  const CV_W = 512;
-  const CV_H = 192;
-  const CARD_ASPECT = CV_W / CV_H;
+  const noRay = () => {};
+  const shellMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.24, metalness: 0.85, envMapIntensity: 1.3 });
+  const coreMat  = new THREE.MeshStandardMaterial({ color: 0x22d3ee, emissive: 0x22d3ee, emissiveIntensity: 1.0, roughness: 0.15, metalness: 0.2 });
+  const ringMat  = new THREE.MeshStandardMaterial({ color: 0x67e8f9, emissive: 0x22d3ee, emissiveIntensity: 0.65, roughness: 0.2, metalness: 0.7 });
+  const eyeMat   = new THREE.MeshBasicMaterial({ color: 0xecfeff });
+  const waveMat  = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false });
 
-  const cv = document.createElement('canvas');
-  cv.width = CV_W;
-  cv.height = CV_H;
-  const ctx = cv.getContext('2d');
-  const tex = new THREE.CanvasTexture(cv);
-  tex.colorSpace = THREE.SRGBColorSpace;
+  // Main floating body + glowing energy core
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.014, 20, 16), shellMat);
+  body.castShadow = true;
+  body.raycast = noRay;
+  root.add(body);
 
-  const mat = new THREE.MeshBasicMaterial({
-    map: tex,
-    transparent: true,
-    opacity: 0.68,
-    depthWrite: false,
-    depthTest: true,
-    side: THREE.DoubleSide
-  });
+  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.0085, 1), coreMat);
+  core.raycast = noRay;
+  root.add(core);
 
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1 / CARD_ASPECT), mat);
-  mesh.renderOrder = 35;
-  mesh.frustumCulled = false;
-  mesh.raycast = () => {};
-  group.add(mesh);
+  // Expressive front visor + 2 glowing eyes
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.0065, 0.004), new THREE.MeshStandardMaterial({ color: 0x020617, roughness: 0.1, metalness: 0.9 }));
+  visor.position.set(0, 0.001, 0.012);
+  visor.raycast = noRay;
+  root.add(visor);
 
-  const hud = {
-    hostVisible: false,
-    viewerLocalOn: false,
-    status: 'idle',
-    lastUser: '',
-    lastAi: '',
-    liveRole: 'ai',
-    liveText: '',
-    hostName: 'Host',
-    ts: 0
+  const eyeGeo = new THREE.SphereGeometry(0.0021, 10, 8);
+  const eyeL = new THREE.Mesh(eyeGeo, eyeMat); eyeL.position.set(-0.0042, 0.0012, 0.0142); eyeL.raycast = noRay;
+  const eyeR = new THREE.Mesh(eyeGeo, eyeMat); eyeR.position.set( 0.0042, 0.0012, 0.0142); eyeR.raycast = noRay;
+  root.add(eyeL, eyeR);
+
+  // Two counter-rotating gyroscopic orbital rings
+  const ring1 = new THREE.Mesh(new THREE.TorusGeometry(0.021, 0.0014, 10, 32), ringMat);
+  ring1.rotation.x = Math.PI * 0.42;
+  ring1.raycast = noRay;
+  root.add(ring1);
+
+  const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.0011, 8, 32), ringMat);
+  ring2.rotation.y = Math.PI * 0.35;
+  ring2.raycast = noRay;
+  root.add(ring2);
+
+  // Voice waveform / action pulse halo
+  const waveHalo = new THREE.Mesh(new THREE.RingGeometry(0.024, 0.029, 32).rotateX(-Math.PI / 2), waveMat);
+  waveHalo.raycast = noRay;
+  root.add(waveHalo);
+
+  let enabled = true;
+  let status = 'idle'; // 'idle' | 'listening' | 'thinking' | 'speaking' | 'acting'
+  let targetObjId = null;
+  let actionFlashUntil = 0;
+  let wakeUntil = 0;
+  let curScale = 0.001;
+  let flightPhase = 0;
+
+  const _tPos = new THREE.Vector3(0.08, 0.13, 0.02);
+  const _camW = new THREE.Vector3();
+  const _camL = new THREE.Vector3();
+  const _colTarget = new THREE.Color(0x22d3ee);
+
+  const STATE_COLORS = {
+    idle:      0x64748b,
+    listening: 0x22d3ee,
+    thinking:  0xfbbf24,
+    speaking:  0xa78bfa,
+    acting:    0x34d399
   };
 
-  let dirty = true;
-  let lastDrawTs = 0;
-  let hasSnapped = false;
-  let currentOpacity = 0.0;
-
-  const _cPos = new THREE.Vector3();
-  const _cQuat = new THREE.Quaternion();
-  const _tPos = new THREE.Vector3();
-  const _tQuat = new THREE.Quaternion();
-  const _localOff = new THREE.Vector3();
-  const _tiltQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.05, -0.14, 0, 'YXZ'));
-
-  function roundRect(x, y, w, h, r) {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-    ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-    ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-    ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+  function isActive() {
+    if (!enabled || STATE.inLobby) return false;
+    return status !== 'idle' || curScale > 0.02 || performance.now() < actionFlashUntil;
   }
 
-  function wrapLines(text, maxW, maxLines) {
-    const words = String(text || '').trim().split(/\s+/).filter(Boolean);
-    if (!words.length) return [];
-    const lines = [];
-    let cur = '';
-    for (const w of words) {
-      const test = cur ? `${cur} ${w}` : w;
-      if (ctx.measureText(test).width <= maxW) {
-        cur = test;
-      } else {
-        if (cur) lines.push(cur);
-        cur = w;
-        if (lines.length >= maxLines - 1) break;
-      }
+  function setState(nextStatus, { objId = null, wake = false, actFlashMs = 0 } = {}) {
+    const now = performance.now();
+    if (nextStatus) status = nextStatus;
+    if (objId !== undefined && objId !== null) targetObjId = objId;
+    if (wake) {
+      wakeUntil = now + 1100;
+      if (curScale < 0.05) root.position.set(0.06, 0.24, 0.04);
     }
-    if (cur && lines.length < maxLines) lines.push(cur);
-    if (lines.length === maxLines) {
-      let last = lines[maxLines - 1];
-      while (last.length > 4 && ctx.measureText(last + '…').width > maxW) last = last.slice(0, -1);
-      if (words.join(' ').length > lines.join(' ').length) lines[maxLines - 1] = last.trim() + '…';
-    }
-    return lines;
-  }
-
-  function statusMeta(st) {
-    if (st === 'listening') return { label: 'LISTENING', border: 'rgba(34, 211, 238, 0.85)', dot: '#22d3ee', bg: 'rgba(6, 15, 28, 0.56)' };
-    if (st === 'thinking')  return { label: 'THINKING…', border: 'rgba(251, 191, 36, 0.85)', dot: '#fbbf24', bg: 'rgba(18, 14, 26, 0.58)' };
-    if (st === 'speaking')  return { label: 'AI SPEAKING', border: 'rgba(167, 139, 250, 0.88)', dot: '#a78bfa', bg: 'rgba(14, 12, 30, 0.58)' };
-    return { label: 'VOICE AI', border: 'rgba(148, 163, 184, 0.36)', dot: '#64748b', bg: 'rgba(8, 13, 24, 0.44)' };
-  }
-
-  function redraw(now = performance.now()) {
-    const m = statusMeta(hud.status);
-    ctx.clearRect(0, 0, CV_W, CV_H);
-
-    ctx.fillStyle = m.bg;
-    roundRect(4, 4, CV_W - 8, CV_H - 8, 22);
-    ctx.fill();
-
-    ctx.strokeStyle = m.border;
-    ctx.lineWidth = 2.5;
-    roundRect(4, 4, CV_W - 8, CV_H - 8, 22);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(24, 25, 5.5, 0, Math.PI * 2);
-    ctx.fillStyle = m.dot;
-    ctx.fill();
-
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = '700 14px "JetBrains Mono", monospace';
-    ctx.fillText(`SPACIALSYNC AI  •  ${m.label}`, 38, 25);
-
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
-    ctx.fillRect(16, 42, CV_W - 32, 1.5);
-
-    const hasLast = Boolean(hud.lastUser || hud.lastAi);
-    ctx.font = '500 13.5px Inter, sans-serif';
-    if (hasLast) {
-      let y1 = 60;
-      if (hud.lastUser) {
-        ctx.fillStyle = 'rgba(148, 163, 184, 0.88)';
-        const uLines = wrapLines(`Last: "${hud.lastUser}"`, CV_W - 36, 1);
-        ctx.fillText(uLines[0] || '', 18, y1);
-        y1 += 20;
-      }
-      if (hud.lastAi) {
-        ctx.fillStyle = 'rgba(203, 213, 225, 0.82)';
-        const aLines = wrapLines(`AI: ${hud.lastAi}`, CV_W - 36, 1);
-        ctx.fillText(aLines[0] || '', 18, y1);
-      }
-    } else {
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.65)';
-      ctx.fillText('Previous: Ready for conversation', 18, 68);
-    }
-
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
-    ctx.fillRect(16, 94, CV_W - 32, 1.5);
-
-    const livePrefix = hud.liveRole === 'user' ? 'You: ' : 'AI: ';
-    const liveContent = hud.liveText || (hud.status === 'listening' ? 'Listening… speak a command' : 'Say a command or show 👍 Thumbs Up');
-    ctx.font = '700 18px Inter, sans-serif';
-    ctx.fillStyle = hud.liveRole === 'user' ? '#67e8f9' : '#f8fafc';
-    const liveLines = wrapLines(`${livePrefix}${liveContent}`, CV_W - 36, 3);
-    const startY = liveLines.length === 1 ? 138 : (liveLines.length === 2 ? 126 : 116);
-    liveLines.forEach((ln, idx) => {
-      ctx.fillText(ln, 18, startY + idx * 24);
-    });
-
-    tex.needsUpdate = true;
-    dirty = false;
-    lastDrawTs = now;
-  }
-
-  function hasAnyContent() {
-    return Boolean(hud.liveText || hud.lastUser || hud.lastAi || hud.status !== 'idle');
-  }
-
-  function shouldRender() {
-    if (STATE.inLobby) return false;
-    const enabledForMe = isHost() ? hud.hostVisible : (hud.hostVisible && hud.viewerLocalOn);
-    return enabledForMe && hasAnyContent();
+    if (actFlashMs > 0) actionFlashUntil = now + actFlashMs;
   }
 
   function update(dt = 0.016, now = performance.now()) {
-    const show = shouldRender();
-    if (!show) {
-      group.visible = false;
-      currentOpacity = 0;
-      hasSnapped = false;
+    const wantVisible = enabled && !STATE.inLobby && (status !== 'idle' || now < actionFlashUntil);
+    const targetScale = wantVisible ? 1.0 : 0.001;
+    curScale += (targetScale - curScale) * clamp(dt * 8.5, 0.08, 0.35);
+
+    if (curScale <= 0.015 && !wantVisible) {
+      root.visible = false;
       return;
     }
+    root.visible = true;
+    root.scale.setScalar(curScale);
 
-    const idleAge = hud.ts > 0 ? (now - hud.ts) : 0;
-    const targetOp = (hud.status !== 'idle') ? 0.78 : (idleAge > 12000 ? 0.28 : 0.56);
-    currentOpacity += (targetOp - currentOpacity) * clamp(dt * 6, 0.08, 0.35);
-    mat.opacity = currentOpacity;
-    group.visible = true;
+    const effState = now < actionFlashUntil ? 'acting' : status;
+    flightPhase += dt * (effState === 'thinking' ? 3.2 : effState === 'speaking' ? 2.4 : 1.35);
 
-    if (dirty && (now - lastDrawTs) >= 250) {
-      redraw(now);
-    }
+    // Smooth color transition by AI state
+    _colTarget.setHex(STATE_COLORS[effState] || 0x22d3ee);
+    coreMat.color.lerp(_colTarget, 0.14);
+    coreMat.emissive.lerp(_colTarget, 0.14);
+    ringMat.emissive.lerp(_colTarget, 0.14);
+    waveMat.color.lerp(_colTarget, 0.14);
 
-    const activeCam = getActiveCam();
-    if (!activeCam) return;
-    activeCam.updateMatrixWorld();
-    activeCam.getWorldPosition(_cPos);
-    activeCam.getWorldQuaternion(_cQuat);
-
-    const isVR = STATE.mode === 'vr';
-    const isSim = STATE.mode === 'sim';
-    const dist = isVR ? 1.05 : (isSim ? 0.44 : 0.85);
-    const fovRad = THREE.MathUtils.degToRad(clamp(activeCam.fov || 60, 38, 90));
-    const effAspect = isVR
-      ? clamp((window.innerWidth * 0.5) / Math.max(1, window.innerHeight), 0.42, 1.8)
-      : clamp(activeCam.aspect || (window.innerWidth / Math.max(1, window.innerHeight)), 0.42, 2.2);
-
-    const halfH = dist * Math.tan(fovRad * 0.5);
-    const halfW = halfH * effAspect;
-
-    const widthFrac = effAspect < 0.85 ? 0.34 : 0.25;
-    const cardW = clamp(halfW * 2 * widthFrac, isSim ? 0.11 : 0.18, isSim ? 0.22 : 0.34);
-    mesh.scale.set(cardW, cardW, 1);
-
-    const marginX = halfW * 0.05;
-    const localX = halfW - cardW * 0.5 - marginX;
-    const localY = halfH * (effAspect < 0.85 ? 0.44 : 0.48);
-    _localOff.set(localX, localY, -dist);
-
-    _tPos.copy(_localOff).applyQuaternion(_cQuat).add(_cPos);
-    _tQuat.copy(_cQuat).multiply(_tiltQ);
-
-    if (!hasSnapped) {
-      group.position.copy(_tPos);
-      group.quaternion.copy(_tQuat);
-      hasSnapped = true;
+    // Compute safe elevated flight target (9–16 cm above board)
+    const rt = (targetObjId && objectRuntimes.get(targetObjId)) || (STATE.selectedId && objectRuntimes.get(STATE.selectedId)) || null;
+    if (effState === 'acting' && rt) {
+      _tPos.set(rt.pivot.position.x, clamp(rt.pivot.position.y + 0.105, 0.095, 0.175), rt.pivot.position.z);
+    } else if (now < wakeUntil) {
+      _tPos.set(0.04, 0.125 + Math.sin(flightPhase * 3.5) * 0.012, 0.06);
+    } else if (effState === 'thinking') {
+      const r = 0.055;
+      _tPos.set(Math.cos(flightPhase) * r, 0.135 + Math.sin(flightPhase * 1.7) * 0.012, Math.sin(flightPhase) * r);
+    } else if (effState === 'speaking') {
+      const bx = rt ? clamp(rt.pivot.position.x + 0.075, -0.13, 0.13) : 0.075;
+      const bz = rt ? clamp(rt.pivot.position.z + 0.03, -0.10, 0.10) : 0.03;
+      _tPos.set(bx, 0.125 + Math.sin(flightPhase * 2.8) * 0.014, bz);
     } else {
-      const k = 1 - Math.exp(-6.5 * clamp(dt, 0.005, 0.06));
-      group.position.lerp(_tPos, k);
-      group.quaternion.slerp(_tQuat, k);
+      // Calm figure-8 hover while listening
+      _tPos.set(
+        0.075 + Math.sin(flightPhase * 0.85) * 0.032,
+        0.125 + Math.sin(flightPhase * 1.7) * 0.010,
+        0.025 + Math.sin(flightPhase * 1.7) * 0.018
+      );
     }
-  }
 
-  function exportSyncPayload() {
-    return {
-      visible: hud.hostVisible,
-      status: hud.status,
-      lastUser: hud.lastUser.slice(0, 120),
-      lastAi: hud.lastAi.slice(0, 140),
-      liveRole: hud.liveRole,
-      liveText: hud.liveText.slice(0, 160),
-      hostName: STATE.deviceName || 'Host',
-      ts: Date.now()
-    };
-  }
+    const posLerp = 1 - Math.exp(-(effState === 'acting' ? 7.5 : 4.2) * dt);
+    root.position.lerp(_tPos, posLerp);
 
-  function setState(patch, { broadcast = true, immediate = false } = {}) {
-    Object.assign(hud, patch);
-    hud.ts = performance.now();
-    dirty = true;
-    if (immediate && shouldRender()) redraw(hud.ts);
-    if (broadcast && isHost() && hud.hostVisible) {
-      hooks.syncVoiceHud?.(exportSyncPayload(), { immediate });
+    // Face the active camera smoothly (yaw-only so Buddy stays upright)
+    const activeCam = getActiveCam();
+    if (activeCam) {
+      activeCam.getWorldPosition(_camW);
+      _camL.copy(_camW);
+      anchorGroup.worldToLocal(_camL);
+      const tgtYaw = Math.atan2(_camL.x - root.position.x, _camL.z - root.position.z);
+      let dYaw = tgtYaw - root.rotation.y;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      root.rotation.y += dYaw * clamp(dt * 6, 0.08, 0.3);
     }
-  }
 
-  function applyRemote(remoteHud) {
-    if (!remoteHud || isHost()) return;
-    hud.hostVisible = Boolean(remoteHud.visible);
-    hud.status = remoteHud.status || 'idle';
-    hud.lastUser = remoteHud.lastUser || '';
-    hud.lastAi = remoteHud.lastAi || '';
-    hud.liveRole = remoteHud.liveRole || 'ai';
-    hud.liveText = remoteHud.liveText || '';
-    hud.hostName = remoteHud.hostName || 'Host';
-    hud.ts = performance.now();
-    dirty = true;
-    if (shouldRender()) redraw(hud.ts);
+    // Expressive tilt & nod
+    const tiltZ = effState === 'thinking' ? Math.sin(flightPhase) * 0.22 : Math.sin(flightPhase * 0.7) * 0.08;
+    const pitchX = now < wakeUntil ? Math.sin(flightPhase * 6) * 0.24 : (effState === 'acting' ? 0.28 : 0.05);
+    root.rotation.z += (tiltZ - root.rotation.z) * 0.15;
+    root.rotation.x += (pitchX - root.rotation.x) * 0.15;
+
+    // Spin orbital rings & pulse voice/action halo
+    const spinMult = effState === 'thinking' ? 3.8 : effState === 'acting' ? 4.5 : effState === 'speaking' ? 2.2 : 1.0;
+    ring1.rotation.z += dt * 1.8 * spinMult;
+    ring2.rotation.x -= dt * 1.4 * spinMult;
+    core.rotation.y += dt * 2.0 * spinMult;
+
+    if (effState === 'speaking' || effState === 'acting') {
+      const pulse = 1.0 + Math.abs(Math.sin(now * (effState === 'acting' ? 0.018 : 0.012))) * 0.65;
+      waveHalo.visible = true;
+      waveHalo.scale.setScalar(pulse);
+      waveMat.opacity = clamp(0.65 - (pulse - 1.0) * 0.6, 0.12, 0.65);
+    } else if (effState === 'listening') {
+      const breath = 1.0 + Math.sin(now * 0.005) * 0.12;
+      waveHalo.visible = true;
+      waveHalo.scale.setScalar(breath);
+      waveMat.opacity = 0.26;
+    } else {
+      waveHalo.visible = false;
+    }
+
+    // Blink eyes naturally every ~4s
+    const blink = (now % 4200) < 110;
+    eyeL.scale.y = blink ? 0.15 : 1.0;
+    eyeR.scale.y = blink ? 0.15 : 1.0;
   }
 
   return {
     update,
     setState,
-    applyRemote,
-    isActive: shouldRender,
-    setHostVisible(on) {
-      hud.hostVisible = Boolean(on);
-      if (!hud.hostVisible) group.visible = false;
-      dirty = true;
-      if (isHost()) hooks.syncVoiceHud?.(exportSyncPayload(), { immediate: true });
+    isActive,
+    setEnabled(on) {
+      enabled = Boolean(on);
+      if (!enabled) { root.visible = false; curScale = 0.001; }
     },
-    isHostVisible: () => hud.hostVisible,
-    setViewerLocalVisible(on) {
-      hud.viewerLocalOn = Boolean(on);
-      if (!hud.viewerLocalOn) group.visible = false;
-      dirty = true;
-    },
-    isViewerLocalVisible: () => hud.viewerLocalOn,
-    clearContent() {
-      hud.lastUser = '';
-      hud.lastAi = '';
-      hud.liveText = '';
-      hud.status = 'idle';
-      group.visible = false;
-      dirty = true;
-      if (isHost() && hud.hostVisible) hooks.syncVoiceHud?.(exportSyncPayload(), { immediate: true });
-    }
+    isEnabled: () => enabled,
+    getTargetObjId: () => targetObjId
   };
 })();
 /* =========================================================================
@@ -485,7 +381,6 @@ function findObjectByName(query) {
   }
 
   if (!matches.length) return null;
-  // Prefer highest score; if tied, prefer currently selected object, then most recently added
   matches.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     const aSel = a.o.id === STATE.selectedId ? 1 : 0;
@@ -602,7 +497,6 @@ function parseSingleLocalClause(rawClause) {
   const text = applyPhoneticFixes(rawClause);
   if (!text) return null;
 
-  // Strip polite prefixes for cleaner matching
   const core = text.replace(/^(?:please|can you|could you|would you|hey sync|sync|ok|okay)\s+/i, '').trim();
   const inlineTarget = findInlineTargetInText(core);
 
@@ -665,7 +559,6 @@ function parseSingleLocalClause(rawClause) {
     return { type: 'gravity', value: 'toggle' };
   }
 
-  // Bulletproof DELETE (works anywhere in sentence, handles pronouns like "delete it")
   if (/\b(delete|remove|destroy|erase|clear)\b/.test(core)) {
     if (/\b(all|everything|all objects|the scene)\b/.test(core)) return { type: 'clear_all' };
     const m = core.match(/\b(?:delete|remove|destroy|erase|clear)\b(.*)$/);
@@ -678,7 +571,6 @@ function parseSingleLocalClause(rawClause) {
   if (/\b(hide|invisible)\b/.test(core) && !/\b(panel|overlay)\b/.test(core)) return { type: 'visibility', value: false, target: inlineTarget };
   if (/\b(show|unhide)\b/.test(core) && !/\b(panel|overlay|qr|inferno)\b/.test(core)) return { type: 'visibility', value: true, target: inlineTarget };
 
-  // Smart SELECT (works with polite prefixes and hyphenated names)
   if (/\b(select|pick|choose|focus|switch to)\b/.test(core) || /^(next|previous)\b/.test(core)) {
     if (/\bnext\b/.test(core)) return { type: 'select_cycle', dir: 1 };
     if (/\b(prev|previous)\b/.test(core)) return { type: 'select_cycle', dir: -1 };
@@ -687,7 +579,6 @@ function parseSingleLocalClause(rawClause) {
     if (after) return { type: 'select', target: inlineTarget || after };
   }
 
-  // Disambiguate "put it on the left" / "put the rocket in the center" -> MOVE instead of SPAWN
   const isPutMove = /\bput\b/.test(core) && (/\b(it|this|that)\b/.test(core) || Boolean(inlineTarget));
   if (isPutMove) {
     const slot = extractPlacementSlot(core);
@@ -805,9 +696,6 @@ function parseLocalTranscript(transcript) {
   return actions;
 }
 
-/* =========================================================================
-   FULL APP + 3D SCENE ACTION EXECUTOR (FLEXIBLE MOVE + AUTO-SELECT + DELETE)
-   ========================================================================= */
 function resolveActionTarget(a) {
   const rawTarget = a.target || a.name || a.object || a.id || null;
   if (!rawTarget || isPronounTarget(rawTarget)) return getSelectedObj();
@@ -1008,7 +896,6 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
       continue;
     }
 
-    // Auto-select named target (or fall back to currently selected object)
     const sel = resolveActionTarget(a);
     if (!sel) { summaries.push('No matching 3D object'); continue; }
 
@@ -1099,7 +986,7 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
 }
 
 /* =========================================================================
-   FAST GEMINI 3.5 FLASH-LITE ENGINE (EXPLICIT MOVE / SELECT / DELETE SCHEMA)
+   FAST GEMINI 3.5 FLASH-LITE ENGINE
    ========================================================================= */
 function buildSlimAppContext() {
   return {
@@ -1123,7 +1010,7 @@ Action types:
 - spawn preset: {"type":"spawn","kind":"preset","modelId":"gyro|pavilion|atom|drone","name":"...","color":"#hex","sc":1,"slot":"auto|center|left|right|front|back","count":1}
 - spawn shape: {"type":"spawn","kind":"text3d","shape":"sphere|cube|cylinder|cone|torus|pyramid|icosahedron|table|chair|house|tree|rocket|snowman","mat":"matte|metal|glass|glow","name":"...","color":"#hex","sc":1,"slot":"auto|center|left|right|front|back","count":1}
 - select: {"type":"select","target":"Gyro-Core"} or {"type":"select_cycle","dir":1}
-- move: {"type":"move","target":"optional name","rightMm":40,"fwdMm":0,"upMm":0} OR {"type":"move","target":"optional","slot":"left|right|front|back|center"} OR {"type":"move","px":0,"py":40,"pz":0}
+- move: {"type":"move","target":"optional name","rightMm":40,"fwdMm":0,"upMm":0} OR {"type":"move","target":"optional","slot":"left|right|front|back|center"}
 - delete: {"type":"delete","target":"optional name (omit to delete selected)"} OR {"type":"clear_all"}
 - object: move_center, scale(mode:"mult|abs",value,target), rotate(rx,ry,rz,target), spin(value,target), explode(value:0|1,target), wireframe(value,target), color(hex,word,target), visibility(value,target), duplicate(target), undo, reset_obj(target), reset_all
 - app: panel(action:"open|close|recenter|next|prev|keyboard"), mode(value:"sim|ar|vr|xr"), sim_drag(value:"orbit|edit"), tool(name:"gestures|ai_depth|flip_cam|qr",value:true|false), tool(name:"inferno",value:"off|pip|split|overlay"), overlay(value), gravity(value), board(preset:"tab|a4|a3|table|fullscreen_open|fullscreen_close").`;
@@ -1251,55 +1138,160 @@ async function callGeminiInteractive(userMessage, apiKey, historyTurns = [], { t
   throw lastErr || new Error('Gemini request failed');
 }
 /* =========================================================================
-   VOICE AI CONTROLLER: BACKOFF-PROTECTED MIC + IDEMPOTENT UI MOUNT
+   TRANSPARENT 3D FLOATING VOICE CHAT (OPTIONAL, NON-BLOCKING, 4 FPS THROTTLED)
+   ========================================================================= */
+const VoiceChat3D = (() => {
+  const group = new THREE.Group();
+  group.visible = false;
+  scene.add(group);
+
+  const CV_W = 512, CV_H = 192;
+  const cv = document.createElement('canvas');
+  cv.width = CV_W; cv.height = CV_H;
+  const ctx = cv.getContext('2d');
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+
+  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.68, depthWrite: false, depthTest: true, side: THREE.DoubleSide });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, CV_H / CV_W), mat);
+  mesh.renderOrder = 35; mesh.frustumCulled = false; mesh.raycast = () => {};
+  group.add(mesh);
+
+  const hud = {
+    hostVisible: false, viewerLocalOn: false, buddyOn: true, status: 'idle',
+    lastUser: '', lastAi: '', liveRole: 'ai', liveText: '', hostName: 'Host', targetObjId: null, ts: 0
+  };
+  let dirty = true, lastDrawTs = 0, hasSnapped = false, currentOpacity = 0;
+  const _cPos = new THREE.Vector3(), _cQuat = new THREE.Quaternion(), _tPos = new THREE.Vector3(), _tQuat = new THREE.Quaternion(), _localOff = new THREE.Vector3();
+  const _tiltQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.05, -0.14, 0, 'YXZ'));
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h); ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+  }
+
+  function wrapLines(text, maxW, maxLines) {
+    const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    const lines = []; let cur = '';
+    for (const w of words) {
+      const test = cur ? `${cur} ${w}` : w;
+      if (ctx.measureText(test).width <= maxW) cur = test;
+      else { if (cur) lines.push(cur); cur = w; if (lines.length >= maxLines - 1) break; }
+    }
+    if (cur && lines.length < maxLines) lines.push(cur);
+    return lines;
+  }
+
+  function redraw(now = performance.now()) {
+    const dotCol = hud.status === 'listening' ? '#22d3ee' : hud.status === 'thinking' ? '#fbbf24' : hud.status === 'speaking' ? '#a78bfa' : '#64748b';
+    ctx.clearRect(0, 0, CV_W, CV_H);
+    ctx.fillStyle = 'rgba(8, 13, 24, 0.56)'; roundRect(4, 4, CV_W - 8, CV_H - 8, 22); ctx.fill();
+    ctx.strokeStyle = dotCol; ctx.lineWidth = 2.5; roundRect(4, 4, CV_W - 8, CV_H - 8, 22); ctx.stroke();
+    ctx.beginPath(); ctx.arc(24, 25, 5.5, 0, Math.PI * 2); ctx.fillStyle = dotCol; ctx.fill();
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#e2e8f0';
+    ctx.font = '700 14px "JetBrains Mono", monospace';
+    ctx.fillText(`SPACIALSYNC AI  •  ${hud.status.toUpperCase()}`, 38, 25);
+    ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(16, 42, CV_W - 32, 1.5);
+    ctx.font = '500 13.5px Inter, sans-serif'; ctx.fillStyle = 'rgba(148,163,184,0.88)';
+    if (hud.lastUser) ctx.fillText((wrapLines(`Last: "${hud.lastUser}"`, CV_W - 36, 1)[0] || ''), 18, 60);
+    if (hud.lastAi) { ctx.fillStyle = 'rgba(203,213,225,0.82)'; ctx.fillText((wrapLines(`AI: ${hud.lastAi}`, CV_W - 36, 1)[0] || ''), 18, 80); }
+    ctx.fillStyle = 'rgba(255,255,255,0.09)'; ctx.fillRect(16, 94, CV_W - 32, 1.5);
+    ctx.font = '700 18px Inter, sans-serif'; ctx.fillStyle = hud.liveRole === 'user' ? '#67e8f9' : '#f8fafc';
+    const lines = wrapLines(`${hud.liveRole === 'user' ? 'You: ' : 'AI: '}${hud.liveText || 'Listening…'}`, CV_W - 36, 3);
+    lines.forEach((ln, idx) => ctx.fillText(ln, 18, 120 + idx * 24));
+    tex.needsUpdate = true; dirty = false; lastDrawTs = now;
+  }
+
+  function shouldRender() {
+    if (STATE.inLobby) return false;
+    const on = isHost() ? hud.hostVisible : (hud.hostVisible && hud.viewerLocalOn);
+    return on && Boolean(hud.liveText || hud.lastUser || hud.lastAi || hud.status !== 'idle');
+  }
+
+  function update(dt = 0.016, now = performance.now()) {
+    if (!shouldRender()) { group.visible = false; currentOpacity = 0; hasSnapped = false; return; }
+    const targetOp = hud.status !== 'idle' ? 0.78 : ((now - hud.ts) > 12000 ? 0.28 : 0.56);
+    currentOpacity += (targetOp - currentOpacity) * clamp(dt * 6, 0.08, 0.35);
+    mat.opacity = currentOpacity; group.visible = true;
+    if (dirty && (now - lastDrawTs) >= 250) redraw(now);
+
+    const activeCam = getActiveCam();
+    if (!activeCam) return;
+    activeCam.updateMatrixWorld(); activeCam.getWorldPosition(_cPos); activeCam.getWorldQuaternion(_cQuat);
+    const isVR = STATE.mode === 'vr', isSim = STATE.mode === 'sim';
+    const dist = isVR ? 1.05 : (isSim ? 0.44 : 0.85);
+    const fovRad = THREE.MathUtils.degToRad(clamp(activeCam.fov || 60, 38, 90));
+    const effAspect = isVR ? clamp((window.innerWidth * 0.5) / Math.max(1, window.innerHeight), 0.42, 1.8) : clamp(activeCam.aspect || (window.innerWidth / Math.max(1, window.innerHeight)), 0.42, 2.2);
+    const halfH = dist * Math.tan(fovRad * 0.5), halfW = halfH * effAspect;
+    const cardW = clamp(halfW * 2 * (effAspect < 0.85 ? 0.34 : 0.25), isSim ? 0.11 : 0.18, isSim ? 0.22 : 0.34);
+    mesh.scale.set(cardW, cardW, 1);
+    _localOff.set(halfW - cardW * 0.5 - halfW * 0.05, halfH * (effAspect < 0.85 ? 0.44 : 0.48), -dist);
+    _tPos.copy(_localOff).applyQuaternion(_cQuat).add(_cPos);
+    _tQuat.copy(_cQuat).multiply(_tiltQ);
+    if (!hasSnapped) { group.position.copy(_tPos); group.quaternion.copy(_tQuat); hasSnapped = true; }
+    else { const k = 1 - Math.exp(-6.5 * clamp(dt, 0.005, 0.06)); group.position.lerp(_tPos, k); group.quaternion.slerp(_tQuat, k); }
+  }
+
+  function exportSyncPayload() {
+    return {
+      visible: hud.hostVisible, buddyOn: VoiceBuddy3D.isEnabled(), status: hud.status,
+      targetObjId: STATE.selectedId || null, lastUser: hud.lastUser.slice(0, 120),
+      lastAi: hud.lastAi.slice(0, 140), liveRole: hud.liveRole, liveText: hud.liveText.slice(0, 160),
+      hostName: STATE.deviceName || 'Host', ts: Date.now()
+    };
+  }
+
+  function setState(patch, { broadcast = true, immediate = false } = {}) {
+    Object.assign(hud, patch);
+    hud.ts = performance.now();
+    dirty = true;
+    if (immediate && shouldRender()) redraw(hud.ts);
+    if (broadcast && isHost() && (hud.hostVisible || VoiceBuddy3D.isEnabled())) {
+      hooks.syncVoiceHud?.(exportSyncPayload(), { immediate });
+    }
+  }
+
+  function applyRemote(remoteHud) {
+    if (!remoteHud || isHost()) return;
+    hud.hostVisible = Boolean(remoteHud.visible);
+    hud.status = remoteHud.status || 'idle';
+    hud.lastUser = remoteHud.lastUser || ''; hud.lastAi = remoteHud.lastAi || '';
+    hud.liveRole = remoteHud.liveRole || 'ai'; hud.liveText = remoteHud.liveText || '';
+    hud.ts = performance.now(); dirty = true;
+    if (remoteHud.buddyOn !== undefined) VoiceBuddy3D.setEnabled(Boolean(remoteHud.buddyOn));
+    VoiceBuddy3D.setState(hud.status, { objId: remoteHud.targetObjId || null });
+    if (shouldRender()) redraw(hud.ts);
+  }
+
+  return {
+    update, setState, applyRemote, isActive: shouldRender,
+    setHostVisible(on) { hud.hostVisible = Boolean(on); if (!hud.hostVisible) group.visible = false; dirty = true; if (isHost()) hooks.syncVoiceHud?.(exportSyncPayload(), { immediate: true }); },
+    isHostVisible: () => hud.hostVisible,
+    setViewerLocalVisible(on) { hud.viewerLocalOn = Boolean(on); if (!hud.viewerLocalOn) group.visible = false; dirty = true; },
+    isViewerLocalVisible: () => hud.viewerLocalOn,
+    clearContent() { hud.lastUser = ''; hud.lastAi = ''; hud.liveText = ''; hud.status = 'idle'; group.visible = false; dirty = true; if (isHost()) hooks.syncVoiceHud?.(exportSyncPayload(), { immediate: true }); }
+  };
+})();
+
+/* =========================================================================
+   VOICE AI CONTROLLER: FLYING 3D HOLO-BUDDY + BACKOFF MIC + IDEMPOTENT UI
    ========================================================================= */
 export const VoiceAI = (() => {
-  const SpeechCtor = typeof window !== 'undefined'
-    ? (window.SpeechRecognition || window.webkitSpeechRecognition || null)
-    : null;
+  const SpeechCtor = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition || null) : null;
 
-  let initialized = false;
-  let recognition = null;
-  let listening = false;
-  let conversationActive = false;
-  let processingAI = false;
-  let speakingNow = false;
+  let initialized = false, recognition = null, listening = false, conversationActive = false, processingAI = false, speakingNow = false;
+  let autoFollowUp = true, greetingEnabled = true, speakReplies = true, chat3DEnabled = false, buddyEnabled = true, brainMode = 'hybrid';
+  let connectedModel = getCachedModelId(), greetingIdx = 0;
+  let activeTurnToken = 0, turnCommitted = false, latestTranscript = '', idleDeadlineTs = 0, lastMicStartTs = 0, consecutiveEmptyTurns = 0;
+  let lastCompletedUser = '', lastCompletedAi = '';
+  let pauseCommitTimer = null, restartTimer = null, idleTickInterval = null, pillHideTimer = null, speakGuardTimer = null;
 
-  let autoFollowUp = true;
-  let greetingEnabled = true;
-  let speakReplies = true;
-  let chat3DEnabled = false;
-  let brainMode = 'hybrid';
-  let connectedModel = getCachedModelId();
-  let greetingIdx = 0;
-
-  let activeTurnToken = 0;
-  let turnCommitted = false;
-  let latestTranscript = '';
-  let idleDeadlineTs = 0;
-  let lastMicStartTs = 0;
-  let consecutiveEmptyTurns = 0;
-
-  let lastCompletedUser = '';
-  let lastCompletedAi = '';
-
-  let pauseCommitTimer = null;
-  let restartTimer = null;
-  let idleTickInterval = null;
-  let pillHideTimer = null;
-  let speakGuardTimer = null;
-
-  const chatMessages = [];
-  const geminiTurns = [];
-
-  let btnTopMic = null;
-  let btnArMic = null;
-  let btnPanelListen = null;
-  let badgeVoiceState = null;
-  let livePill = null;
-  let livePillText = null;
-  let livePillDot = null;
-  let chatLogEl = null;
+  const chatMessages = [], geminiTurns = [];
+  let btnTopMic = null, btnArMic = null, btnPanelListen = null, badgeVoiceState = null, livePill = null, livePillText = null, livePillDot = null, chatLogEl = null;
 
   function loadPrefs() {
     try {
@@ -1308,34 +1300,24 @@ export const VoiceAI = (() => {
       if (typeof p.greetingEnabled === 'boolean') greetingEnabled = p.greetingEnabled;
       if (typeof p.speakReplies === 'boolean') speakReplies = p.speakReplies;
       if (typeof p.chat3DEnabled === 'boolean') chat3DEnabled = p.chat3DEnabled;
+      if (typeof p.buddyEnabled === 'boolean') buddyEnabled = p.buddyEnabled;
       if (p.brainMode === 'hybrid' || p.brainMode === 'gemini') brainMode = p.brainMode;
       VoiceChat3D.setHostVisible(chat3DEnabled);
       VoiceChat3D.setViewerLocalVisible(chat3DEnabled);
+      VoiceBuddy3D.setEnabled(buddyEnabled);
     } catch (_) {}
   }
 
   function savePrefs() {
-    try {
-      localStorage.setItem(VOICE_PREFS_KEY, JSON.stringify({
-        autoFollowUp, greetingEnabled, speakReplies, chat3DEnabled, brainMode
-      }));
-    } catch (_) {}
+    try { localStorage.setItem(VOICE_PREFS_KEY, JSON.stringify({ autoFollowUp, greetingEnabled, speakReplies, chat3DEnabled, buddyEnabled, brainMode })); } catch (_) {}
   }
 
-  function getSavedGeminiKey() {
-    try { return (localStorage.getItem(GEMINI_KEY_STORAGE) || '').trim(); }
-    catch (_) { return ''; }
-  }
-
+  function getSavedGeminiKey() { try { return (localStorage.getItem(GEMINI_KEY_STORAGE) || '').trim(); } catch (_) { return ''; } }
   function saveGeminiKey(val) {
     try {
       const clean = (val || '').trim();
       if (clean) localStorage.setItem(GEMINI_KEY_STORAGE, clean);
-      else {
-        localStorage.removeItem(GEMINI_KEY_STORAGE);
-        setCachedModelId('');
-        connectedModel = '';
-      }
+      else { localStorage.removeItem(GEMINI_KEY_STORAGE); setCachedModelId(''); connectedModel = ''; }
     } catch (_) {}
     updateVoiceUI();
   }
@@ -1346,51 +1328,21 @@ export const VoiceAI = (() => {
     while (geminiTurns.length > 8) geminiTurns.shift();
   }
 
-  function cancelSpeechNow() {
-    clearTimeout(speakGuardTimer);
-    speakingNow = false;
-    try { window.speechSynthesis?.cancel(); } catch (_) {}
-  }
-
-  function unlockVoiceAudio() {
-    try {
-      if (typeof window !== 'undefined' && window.speechSynthesis) {
-        const silent = new SpeechSynthesisUtterance('');
-        silent.volume = 0;
-        window.speechSynthesis.speak(silent);
-      }
-    } catch (_) {}
-  }
+  function cancelSpeechNow() { clearTimeout(speakGuardTimer); speakingNow = false; try { window.speechSynthesis?.cancel(); } catch (_) {} }
+  function unlockVoiceAudio() { try { if (typeof window !== 'undefined' && window.speechSynthesis) { const s = new SpeechSynthesisUtterance(''); s.volume = 0; window.speechSynthesis.speak(s); } } catch (_) {} }
 
   function speakTextAsync(msg, { force = false, maxWaitMs = 1400 } = {}) {
     return new Promise((resolve) => {
-      if ((!speakReplies && !force) || !msg || typeof window === 'undefined' || !window.speechSynthesis) {
-        resolve();
-        return;
-      }
+      if ((!speakReplies && !force) || !msg || typeof window === 'undefined' || !window.speechSynthesis) { resolve(); return; }
       try {
-        clearTimeout(speakGuardTimer);
-        window.speechSynthesis.cancel();
-        speakingNow = true;
+        clearTimeout(speakGuardTimer); window.speechSynthesis.cancel(); speakingNow = true;
         let done = false;
-        const finish = () => {
-          if (done) return;
-          done = true;
-          speakingNow = false;
-          clearTimeout(speakGuardTimer);
-          resolve();
-        };
+        const finish = () => { if (done) return; done = true; speakingNow = false; clearTimeout(speakGuardTimer); resolve(); };
         const u = new SpeechSynthesisUtterance(msg.slice(0, 180));
-        u.rate = 1.1;
-        u.pitch = 1.0;
-        u.onend = finish;
-        u.onerror = finish;
+        u.rate = 1.1; u.pitch = 1.0; u.onend = finish; u.onerror = finish;
         window.speechSynthesis.speak(u);
         speakGuardTimer = setTimeout(finish, clamp(maxWaitMs, 600, 2200));
-      } catch (_) {
-        speakingNow = false;
-        resolve();
-      }
+      } catch (_) { speakingNow = false; resolve(); }
     });
   }
 
@@ -1404,30 +1356,15 @@ export const VoiceAI = (() => {
     if (!chatLogEl) chatLogEl = $('ai-chat-log');
     if (!chatLogEl) return;
     if (!chatMessages.length) {
-      const hasKey = Boolean(getSavedGeminiKey());
-      chatLogEl.innerHTML = `<div class="ai-empty muted">${
-        hasKey
-          ? 'Tap <b>Start Conversation</b>, tap <b>Voice</b> in the top HUD, or hold <b>👍 Thumbs Up (1.0s)</b>.'
-          : 'Speak or type commands immediately in Fast Local mode, or paste a free Gemini key below for conversational AI.'
-      }</div>`;
+      chatLogEl.innerHTML = `<div class="ai-empty muted">Tap <b>Start Conversation</b>, tap <b>Voice</b> in the top HUD, or hold <b>👍 Thumbs Up (1.0s)</b> to summon your 3D AI Buddy!</div>`;
       return;
     }
     chatLogEl.innerHTML = chatMessages.map((m) => {
       const isUser = m.sender === 'user';
-      const chipHtml = (m.chips && m.chips.length)
-        ? `<div class="ai-chips-row">${m.chips.map((c) => `<span class="ai-act-chip">✓ ${escapeHtml(c)}</span>`).join('')}</div>`
-        : '';
+      const chipHtml = (m.chips && m.chips.length) ? `<div class="ai-chips-row">${m.chips.map((c) => `<span class="ai-act-chip">✓ ${escapeHtml(c)}</span>`).join('')}</div>` : '';
       const spd = !isUser && m.ms ? ` · ${m.ms}ms` : '';
       const tag = !isUser && m.model ? `<span class="ai-model-tag">${escapeHtml(m.model + spd)}</span>` : '';
-      return `
-        <div class="ai-msg ${isUser ? 'user' : 'bot'}">
-          <div class="ai-bubble">
-            <div class="ai-meta">${isUser ? 'You (Host)' : 'SpacialSync AI'}${tag}</div>
-            <div>${escapeHtml(m.text)}</div>
-            ${chipHtml}
-          </div>
-        </div>
-      `;
+      return `<div class="ai-msg ${isUser ? 'user' : 'bot'}"><div class="ai-bubble"><div class="ai-meta">${isUser ? 'You (Host)' : 'SpacialSync AI'}${tag}</div><div>${escapeHtml(m.text)}</div>${chipHtml}</div></div>`;
     }).join('');
     chatLogEl.scrollTop = chatLogEl.scrollHeight;
   }
@@ -1437,74 +1374,26 @@ export const VoiceAI = (() => {
     const st = document.createElement('style');
     st.id = 'voice-ai-styles';
     st.textContent = `
-      @keyframes voicePulse {
-        0%   { box-shadow: 0 0 0 0 rgba(251, 113, 133, 0.72); }
-        70%  { box-shadow: 0 0 0 9px rgba(251, 113, 133, 0); }
-        100% { box-shadow: 0 0 0 0 rgba(251, 113, 133, 0); }
-      }
-      .voice-listening {
-        border-color: rgba(251, 113, 133, 0.85) !important;
-        background: rgba(244, 63, 94, 0.24) !important;
-        color: #fecdd3 !important;
-        animation: voicePulse 1.35s infinite;
-      }
-      .voice-convo-wait {
-        border-color: rgba(34, 211, 238, 0.75) !important;
-        background: rgba(34, 211, 238, 0.16) !important;
-        color: #cffafe !important;
-      }
-      #voice-live-pill {
-        position: fixed; bottom: calc(82px + env(safe-area-inset-bottom, 0px)); left: 50%;
-        transform: translateX(-50%); z-index: 46; display: none; align-items: center; gap: 8px;
-        max-width: min(92vw, 430px); padding: 8px 14px; border-radius: 999px;
-        background: rgba(9, 14, 26, 0.94); border: 1px solid rgba(34, 211, 238, 0.55);
-        backdrop-filter: blur(16px); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.62);
-        font-size: 12px; font-weight: 600; color: #f8fafc; pointer-events: auto; cursor: pointer;
-      }
-      #voice-live-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: #22d3ee; }
-      #voice-live-dot.rec { background: #fb7185; box-shadow: 0 0 10px #fb7185; }
-      #voice-live-dot.ok  { background: #34d399; box-shadow: 0 0 10px #34d399; }
-      #voice-live-dot.ai  { background: #a78bfa; box-shadow: 0 0 10px #a78bfa; }
-
-      .ai-chat-log {
-        display: flex; flex-direction: column; gap: 7px;
-        max-height: 165px; min-height: 54px; overflow-y: auto;
-        padding: 8px; border-radius: 11px;
-        background: rgba(5, 8, 17, 0.78); border: 1px solid rgba(255, 255, 255, 0.09);
-      }
-      .ai-empty { text-align: center; padding: 10px 6px; font-size: 11px; }
-      .ai-msg { display: flex; width: 100%; }
-      .ai-msg.user { justify-content: flex-end; }
-      .ai-msg.bot { justify-content: flex-start; }
-      .ai-bubble {
-        max-width: 88%; padding: 7px 10px; border-radius: 12px;
-        font-size: 11.5px; line-height: 1.4; color: #f1f5f9;
-        background: rgba(30, 41, 59, 0.85); border: 1px solid rgba(255, 255, 255, 0.1);
-      }
-      .ai-msg.user .ai-bubble {
-        background: rgba(34, 211, 238, 0.16); border-color: rgba(34, 211, 238, 0.4); color: #ecfeff;
-      }
-      .ai-meta {
-        display: flex; align-items: center; gap: 6px;
-        font-size: 9.5px; font-weight: 700; text-transform: uppercase;
-        letter-spacing: 0.04em; color: #94a3b8; margin-bottom: 2px;
-      }
-      .ai-model-tag {
-        padding: 1px 5px; border-radius: 6px; font-family: 'JetBrains Mono', monospace;
-        background: rgba(167, 139, 250, 0.18); color: #c4b5fd; font-size: 9px;
-      }
-      .ai-chips-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
-      .ai-act-chip {
-        padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 600;
-        background: rgba(16, 185, 129, 0.2); border: 1px solid rgba(52, 211, 153, 0.45); color: #6ee7b7;
-      }
-      .ai-sugg-row { display: flex; gap: 5px; overflow-x: auto; padding-bottom: 2px; }
-      .ai-sugg-btn {
-        padding: 4px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
-        border: 1px solid rgba(148, 163, 184, 0.26); background: rgba(15, 23, 42, 0.85);
-        color: #cbd5e1; cursor: pointer; white-space: nowrap; flex-shrink: 0;
-      }
-      .ai-sugg-btn:hover { border-color: rgba(34, 211, 238, 0.6); color: #67e8f9; }
+      @keyframes voicePulse { 0%{box-shadow:0 0 0 0 rgba(251,113,133,0.72);} 70%{box-shadow:0 0 0 9px rgba(251,113,133,0);} 100%{box-shadow:0 0 0 0 rgba(251,113,133,0);} }
+      .voice-listening { border-color:rgba(251,113,133,0.85)!important; background:rgba(244,63,94,0.24)!important; color:#fecdd3!important; animation:voicePulse 1.35s infinite; }
+      .voice-convo-wait { border-color:rgba(34,211,238,0.75)!important; background:rgba(34,211,238,0.16)!important; color:#cffafe!important; }
+      #voice-live-pill { position:fixed; bottom:calc(82px + env(safe-area-inset-bottom,0px)); left:50%; transform:translateX(-50%); z-index:46; display:none; align-items:center; gap:8px; max-width:min(92vw,430px); padding:8px 14px; border-radius:999px; background:rgba(9,14,26,0.94); border:1px solid rgba(34,211,238,0.55); backdrop-filter:blur(16px); box-shadow:0 12px 30px rgba(0,0,0,0.62); font-size:12px; font-weight:600; color:#f8fafc; pointer-events:auto; cursor:pointer; }
+      #voice-live-dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; background:#22d3ee; }
+      #voice-live-dot.rec { background:#fb7185; box-shadow:0 0 10px #fb7185; }
+      #voice-live-dot.ok  { background:#34d399; box-shadow:0 0 10px #34d399; }
+      #voice-live-dot.ai  { background:#a78bfa; box-shadow:0 0 10px #a78bfa; }
+      .ai-chat-log { display:flex; flex-direction:column; gap:7px; max-height:165px; min-height:54px; overflow-y:auto; padding:8px; border-radius:11px; background:rgba(5,8,17,0.78); border:1px solid rgba(255,255,255,0.09); }
+      .ai-empty { text-align:center; padding:10px 6px; font-size:11px; }
+      .ai-msg { display:flex; width:100%; } .ai-msg.user { justify-content:flex-end; } .ai-msg.bot { justify-content:flex-start; }
+      .ai-bubble { max-width:88%; padding:7px 10px; border-radius:12px; font-size:11.5px; line-height:1.4; color:#f1f5f9; background:rgba(30,41,59,0.85); border:1px solid rgba(255,255,255,0.1); }
+      .ai-msg.user .ai-bubble { background:rgba(34,211,238,0.16); border-color:rgba(34,211,238,0.4); color:#ecfeff; }
+      .ai-meta { display:flex; align-items:center; gap:6px; font-size:9.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#94a3b8; margin-bottom:2px; }
+      .ai-model-tag { padding:1px 5px; border-radius:6px; font-family:'JetBrains Mono',monospace; background:rgba(167,139,250,0.18); color:#c4b5fd; font-size:9px; }
+      .ai-chips-row { display:flex; flex-wrap:wrap; gap:4px; margin-top:5px; }
+      .ai-act-chip { padding:2px 7px; border-radius:999px; font-size:10px; font-weight:600; background:rgba(16,185,129,0.2); border:1px solid rgba(52,211,153,0.45); color:#6ee7b7; }
+      .ai-sugg-row { display:flex; gap:5px; overflow-x:auto; padding-bottom:2px; }
+      .ai-sugg-btn { padding:4px 9px; border-radius:999px; font-size:10.5px; font-weight:600; border:1px solid rgba(148,163,184,0.26); background:rgba(15,23,42,0.85); color:#cbd5e1; cursor:pointer; white-space:nowrap; flex-shrink:0; }
+      .ai-sugg-btn:hover { border-color:rgba(34,211,238,0.6); color:#67e8f9; }
     `;
     document.head.appendChild(st);
   }
@@ -1512,114 +1401,62 @@ export const VoiceAI = (() => {
   function showLivePill(text, mode = 'rec', autoHideMs = 0) {
     if (!livePill || !livePillText || !livePillDot) return;
     clearTimeout(pillHideTimer);
-    livePillText.textContent = text;
-    livePillDot.className = mode;
-    livePill.style.display = 'inline-flex';
-    if (autoHideMs > 0) {
-      pillHideTimer = setTimeout(() => {
-        if (!listening && !processingAI && !conversationActive) livePill.style.display = 'none';
-      }, autoHideMs);
-    }
+    livePillText.textContent = text; livePillDot.className = mode; livePill.style.display = 'inline-flex';
+    if (autoHideMs > 0) pillHideTimer = setTimeout(() => { if (!listening && !processingAI && !conversationActive) livePill.style.display = 'none'; }, autoHideMs);
   }
 
   function updateVoiceUI() {
     const hasKey = Boolean(getSavedGeminiKey());
-    [btnTopMic, btnArMic].forEach((b) => {
-      if (!b) return;
-      b.classList.toggle('voice-listening', listening);
-      b.classList.toggle('voice-convo-wait', !listening && conversationActive);
-    });
-    if (btnTopMic) {
-      const lbl = btnTopMic.querySelector('.lbl');
-      if (lbl) lbl.textContent = listening ? 'Listening' : (processingAI ? 'AI…' : (conversationActive ? 'Convo ON' : (hasKey ? 'AI Voice' : 'Voice')));
-    }
-    if (btnArMic) {
-      btnArMic.textContent = (listening || conversationActive) ? 'Stop' : (processingAI ? 'AI…' : 'Mic');
-    }
+    [btnTopMic, btnArMic].forEach((b) => { if (!b) return; b.classList.toggle('voice-listening', listening); b.classList.toggle('voice-convo-wait', !listening && conversationActive); });
+    if (btnTopMic) { const lbl = btnTopMic.querySelector('.lbl'); if (lbl) lbl.textContent = listening ? 'Listening' : (processingAI ? 'AI…' : (conversationActive ? 'Convo ON' : (hasKey ? 'AI Voice' : 'Voice'))); }
+    if (btnArMic) btnArMic.textContent = (listening || conversationActive) ? 'Stop' : (processingAI ? 'AI…' : 'Mic');
     if (!btnPanelListen) btnPanelListen = $('btn-voice-panel-listen');
     if (!badgeVoiceState) badgeVoiceState = $('badge-voice-state');
-
     if (btnPanelListen) {
-      btnPanelListen.textContent = (listening || conversationActive)
-        ? 'Stop Mic'
-        : (autoFollowUp ? 'Start Conversation' : 'Tap & Speak');
+      btnPanelListen.textContent = (listening || conversationActive) ? 'Stop Mic' : (autoFollowUp ? 'Start Conversation' : 'Tap & Speak');
       btnPanelListen.classList.toggle('danger', listening || conversationActive);
       btnPanelListen.classList.toggle('primary', !listening && !conversationActive);
     }
     if (badgeVoiceState) {
-      badgeVoiceState.textContent = listening
-        ? (autoFollowUp ? 'Auto-Follow-Up ON' : 'Listening…')
-        : speakingNow
-          ? 'AI Speaking'
-          : processingAI
-            ? 'Thinking…'
-            : (hasKey ? (connectedModel ? `Fast • ${connectedModel}` : 'Fast Hybrid + Gemini') : 'Fast Local Mode');
+      badgeVoiceState.textContent = listening ? 'Listening…' : speakingNow ? 'AI Speaking' : processingAI ? 'Thinking…' : (hasKey ? (connectedModel ? `Fast • ${connectedModel}` : 'Fast Hybrid + Gemini') : 'Fast Local Mode');
       badgeVoiceState.className = listening ? 'badge warn' : (hasKey ? 'badge ok' : 'badge cyan');
     }
+    if ($('btn-voice-buddy-toggle')) {
+      $('btn-voice-buddy-toggle').textContent = `3D AI Buddy: ${buddyEnabled ? 'ON' : 'OFF'}`;
+      $('btn-voice-buddy-toggle').classList.toggle('active', buddyEnabled);
+      $('btn-voice-buddy-toggle').classList.toggle('primary', buddyEnabled);
+    }
     if ($('btn-voice-3dchat-toggle')) {
-      $('btn-voice-3dchat-toggle').textContent = `3D Voice Chat: ${chat3DEnabled ? 'ON' : 'OFF'}`;
+      $('btn-voice-3dchat-toggle').textContent = `3D Chat: ${chat3DEnabled ? 'ON' : 'OFF'}`;
       $('btn-voice-3dchat-toggle').classList.toggle('active', chat3DEnabled);
-      $('btn-voice-3dchat-toggle').classList.toggle('primary', chat3DEnabled);
     }
     if ($('btn-viewer-3dchat-toggle')) {
       const vOn = VoiceChat3D.isViewerLocalVisible();
       $('btn-viewer-3dchat-toggle').textContent = `3D Voice Chat: ${vOn ? 'ON' : 'OFF'}`;
       $('btn-viewer-3dchat-toggle').classList.toggle('primary', vOn);
-      if ($('viewer-voice-hud-badge')) {
-        $('viewer-voice-hud-badge').textContent = vOn ? 'Visible' : 'Hidden';
-        $('viewer-voice-hud-badge').className = vOn ? 'badge ok' : 'badge';
-      }
     }
-    if ($('btn-voice-greeting')) {
-      $('btn-voice-greeting').textContent = `Greeting: ${greetingEnabled ? 'ON' : 'OFF'}`;
-      $('btn-voice-greeting').classList.toggle('active', greetingEnabled);
-    }
-    if ($('btn-voice-followup')) {
-      $('btn-voice-followup').textContent = autoFollowUp ? 'Follow-Up: 60s ON' : 'Single Turn';
-      $('btn-voice-followup').classList.toggle('active', autoFollowUp);
-    }
-    if ($('btn-voice-route')) {
-      $('btn-voice-route').textContent = brainMode === 'hybrid' ? 'Hybrid Fast' : 'Gemini Always';
-      $('btn-voice-route').classList.toggle('active', brainMode === 'hybrid');
-    }
-    if ($('btn-voice-tts')) {
-      $('btn-voice-tts').textContent = `Voice Replies: ${speakReplies ? 'ON' : 'OFF'}`;
-      $('btn-voice-tts').classList.toggle('active', speakReplies);
-    }
-    if ($('voice-gemini-badge')) {
-      $('voice-gemini-badge').textContent = hasKey
-        ? (connectedModel ? `Connected • ${connectedModel}` : 'Key Saved (Local)')
-        : 'Free Key Slot';
-      $('voice-gemini-badge').className = hasKey ? 'badge ok' : 'badge';
-    }
+    if ($('btn-voice-greeting')) { $('btn-voice-greeting').textContent = `Greeting: ${greetingEnabled ? 'ON' : 'OFF'}`; $('btn-voice-greeting').classList.toggle('active', greetingEnabled); }
+    if ($('btn-voice-followup')) { $('btn-voice-followup').textContent = autoFollowUp ? 'Follow-Up: 60s ON' : 'Single Turn'; $('btn-voice-followup').classList.toggle('active', autoFollowUp); }
+    if ($('btn-voice-route')) { $('btn-voice-route').textContent = brainMode === 'hybrid' ? 'Hybrid Fast' : 'Gemini Always'; $('btn-voice-route').classList.toggle('active', brainMode === 'hybrid'); }
+    if ($('btn-voice-tts')) { $('btn-voice-tts').textContent = `Voice Replies: ${speakReplies ? 'ON' : 'OFF'}`; $('btn-voice-tts').classList.toggle('active', speakReplies); }
+    if ($('voice-gemini-badge')) { $('voice-gemini-badge').textContent = hasKey ? (connectedModel ? `Connected • ${connectedModel}` : 'Key Saved') : 'Free Key Slot'; $('voice-gemini-badge').className = hasKey ? 'badge ok' : 'badge'; }
   }
 
   function stopCurrentRecognitionOnly() {
-    clearTimeout(pauseCommitTimer);
-    clearTimeout(restartTimer);
-    listening = false;
+    clearTimeout(pauseCommitTimer); clearTimeout(restartTimer); listening = false;
     if (recognition) {
-      const r = recognition;
-      recognition = null;
-      try {
-        r.onresult = null;
-        r.onspeechend = null;
-        r.onerror = null;
-        r.onend = null;
-        r.abort ? r.abort() : r.stop();
-      } catch (_) {}
+      const r = recognition; recognition = null;
+      try { r.onresult = null; r.onspeechend = null; r.onerror = null; r.onend = null; r.abort ? r.abort() : r.stop(); } catch (_) {}
     }
     updateVoiceUI();
   }
 
   function endConversationSession(reasonMsg = 'Mic off — tap Voice anytime', { speakGoodbye = false } = {}) {
-    activeTurnToken++;
-    conversationActive = false;
-    consecutiveEmptyTurns = 0;
-    clearInterval(idleTickInterval);
-    idleTickInterval = null;
+    activeTurnToken++; conversationActive = false; consecutiveEmptyTurns = 0;
+    clearInterval(idleTickInterval); idleTickInterval = null;
     stopCurrentRecognitionOnly();
     if (!speakGoodbye) cancelSpeechNow();
+    VoiceBuddy3D.setState('idle');
     VoiceChat3D.setState({ status: 'idle' }, { immediate: true });
     showLivePill(`✓ ${reasonMsg}`, 'ok', 2400);
     updateVoiceUI();
@@ -1628,24 +1465,13 @@ export const VoiceAI = (() => {
   function startIdleWatchdog() {
     clearInterval(idleTickInterval);
     idleTickInterval = setInterval(() => {
-      if (!conversationActive && !listening) {
-        clearInterval(idleTickInterval);
-        idleTickInterval = null;
-        return;
-      }
+      if (!conversationActive && !listening) { clearInterval(idleTickInterval); idleTickInterval = null; return; }
       if (processingAI || speakingNow || latestTranscript.trim()) return;
-
       const remMs = idleDeadlineTs - performance.now();
-      if (remMs <= 0) {
-        endConversationSession(autoFollowUp ? 'Mic auto-off (60s silence)' : 'No speech — mic off');
-        toast(autoFollowUp ? 'Voice mic turned off after 60s silence' : 'Mic turned off (no speech)', 'info');
-        return;
-      }
+      if (remMs <= 0) { endConversationSession(autoFollowUp ? 'Mic auto-off (60s silence)' : 'No speech — mic off'); return; }
       if (autoFollowUp && listening && consecutiveEmptyTurns === 0) {
         const remSec = Math.ceil(remMs / 1000);
-        if (remSec <= 55) {
-          showLivePill(`Listening… (${remSec}s) · say "off now" to stop`, 'rec', 0);
-        }
+        if (remSec <= 55) showLivePill(`Listening… (${remSec}s) · say "off now" to stop`, 'rec', 0);
       }
     }, 1000);
   }
@@ -1655,9 +1481,7 @@ export const VoiceAI = (() => {
     idleDeadlineTs = performance.now() + IDLE_CONVO_TIMEOUT_MS;
     clearTimeout(restartTimer);
     restartTimer = setTimeout(() => {
-      if (conversationActive && autoFollowUp && !listening && !processingAI && !speakingNow && isHost()) {
-        openSingleRecognitionTurn({ isFollowUp: true });
-      }
+      if (conversationActive && autoFollowUp && !listening && !processingAI && !speakingNow && isHost()) openSingleRecognitionTurn({ isFollowUp: true });
     }, 450);
   }
 
@@ -1665,9 +1489,7 @@ export const VoiceAI = (() => {
     if (token !== activeTurnToken || turnCommitted) return;
     const text = (rawText || '').trim();
     if (!text) return;
-    turnCommitted = true;
-    consecutiveEmptyTurns = 0;
-    latestTranscript = '';
+    turnCommitted = true; consecutiveEmptyTurns = 0; latestTranscript = '';
     stopCurrentRecognitionOnly();
     processTranscript(text, { fromVoice: true });
   }
@@ -1676,125 +1498,63 @@ export const VoiceAI = (() => {
     clearTimeout(pauseCommitTimer);
     const snap = latestTranscript.trim();
     if (!snap) return;
-
     const stopCheck = checkStopCommand(snap);
     const isShortLocal = !stopCheck.isPureStop && parseLocalTranscript(snap).length > 0 && snap.split(/\s+/).length <= 5;
     const waitMs = stopCheck.isPureStop ? 360 : (isShortLocal ? SHORT_CMD_PAUSE_MS : SENTENCE_PAUSE_MS);
-
-    pauseCommitTimer = setTimeout(() => {
-      if (token === activeTurnToken && !turnCommitted && latestTranscript.trim()) {
-        commitCapturedSpeech(latestTranscript, token);
-      }
-    }, waitMs);
+    pauseCommitTimer = setTimeout(() => { if (token === activeTurnToken && !turnCommitted && latestTranscript.trim()) commitCapturedSpeech(latestTranscript, token); }, waitMs);
   }
 
   function openSingleRecognitionTurn({ isFollowUp = false, fromGesture = false } = {}) {
     if (!isHost() || !SpeechCtor) return;
-
     const sinceLast = performance.now() - lastMicStartTs;
     if (sinceLast < MIN_MIC_START_GAP_MS) {
       clearTimeout(restartTimer);
       restartTimer = setTimeout(() => openSingleRecognitionTurn({ isFollowUp, fromGesture }), MIN_MIC_START_GAP_MS - sinceLast + 40);
       return;
     }
-
     stopCurrentRecognitionOnly();
     lastMicStartTs = performance.now();
-
     const myToken = ++activeTurnToken;
-    turnCommitted = false;
-    latestTranscript = '';
-    let gotAnySpeechThisTurn = false;
+    turnCommitted = false; latestTranscript = ''; let gotAnySpeechThisTurn = false;
 
     try {
       const r = new SpeechCtor();
-      recognition = r;
-      r.lang = 'en-US';
-      r.interimResults = true;
-      r.maxAlternatives = 1;
-      r.continuous = false;
+      recognition = r; r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 1; r.continuous = false;
 
       r.onstart = () => {
         if (myToken !== activeTurnToken) return;
-        listening = true;
-        updateVoiceUI();
-        VoiceChat3D.setState({
-          status: 'listening',
-          lastUser: lastCompletedUser,
-          lastAi: lastCompletedAi,
-          liveRole: 'user',
-          liveText: isFollowUp ? 'Listening for follow-up…' : 'Listening…'
-        }, { immediate: true });
-
-        if (!isFollowUp) {
-          showLivePill(
-            autoFollowUp ? 'Listening… (say "off now" to stop)' : 'Listening… speak a command',
-            'rec',
-            0
-          );
-        } else {
-          const remSec = Math.max(1, Math.ceil((idleDeadlineTs - performance.now()) / 1000));
-          showLivePill(`Follow-up ready (${remSec}s) · speak or say "off now"`, 'rec', 0);
-        }
+        listening = true; updateVoiceUI();
+        VoiceBuddy3D.setState('listening', { objId: STATE.selectedId });
+        VoiceChat3D.setState({ status: 'listening', lastUser: lastCompletedUser, lastAi: lastCompletedAi, liveRole: 'user', liveText: isFollowUp ? 'Listening for follow-up…' : 'Listening…' }, { immediate: true });
+        showLivePill(autoFollowUp ? 'Listening… (say "off now" to stop)' : 'Listening… speak a command', 'rec', 0);
       };
 
       r.onresult = (ev) => {
         if (myToken !== activeTurnToken || turnCommitted || speakingNow) return;
-        let combined = '';
-        let hasFinal = false;
-        for (let i = 0; i < ev.results.length; i++) {
-          const seg = ev.results[i];
-          combined += seg[0].transcript + ' ';
-          if (seg.isFinal) hasFinal = true;
-        }
+        let combined = '', hasFinal = false;
+        for (let i = 0; i < ev.results.length; i++) { combined += ev.results[i][0].transcript + ' '; if (ev.results[i].isFinal) hasFinal = true; }
         const cleaned = combined.replace(/\s+/g, ' ').trim();
         if (!cleaned) return;
-
-        gotAnySpeechThisTurn = true;
-        consecutiveEmptyTurns = 0;
-        latestTranscript = cleaned;
+        gotAnySpeechThisTurn = true; consecutiveEmptyTurns = 0; latestTranscript = cleaned;
         idleDeadlineTs = performance.now() + (autoFollowUp ? IDLE_CONVO_TIMEOUT_MS : SINGLE_TURN_SILENCE_MS);
         showLivePill(`"${cleaned}…"`, 'rec', 0);
-
-        VoiceChat3D.setState({
-          status: 'listening',
-          liveRole: 'user',
-          liveText: `${cleaned}…`
-        }, { immediate: false });
-
-        if (checkStopCommand(cleaned).isPureStop) {
-          clearTimeout(pauseCommitTimer);
-          pauseCommitTimer = setTimeout(() => commitCapturedSpeech(latestTranscript, myToken), 260);
-          return;
-        }
-
-        if (hasFinal) {
-          clearTimeout(pauseCommitTimer);
-          pauseCommitTimer = setTimeout(() => commitCapturedSpeech(latestTranscript, myToken), 220);
-        } else {
-          schedulePauseAutoCommit(myToken);
-        }
+        VoiceChat3D.setState({ status: 'listening', liveRole: 'user', liveText: `${cleaned}…` }, { immediate: false });
+        if (checkStopCommand(cleaned).isPureStop) { clearTimeout(pauseCommitTimer); pauseCommitTimer = setTimeout(() => commitCapturedSpeech(latestTranscript, myToken), 260); return; }
+        if (hasFinal) { clearTimeout(pauseCommitTimer); pauseCommitTimer = setTimeout(() => commitCapturedSpeech(latestTranscript, myToken), 220); }
+        else schedulePauseAutoCommit(myToken);
       };
 
       r.onspeechend = () => {
         if (myToken !== activeTurnToken || turnCommitted) return;
-        if (latestTranscript.trim()) {
-          clearTimeout(pauseCommitTimer);
-          pauseCommitTimer = setTimeout(() => commitCapturedSpeech(latestTranscript, myToken), 240);
-        }
+        if (latestTranscript.trim()) { clearTimeout(pauseCommitTimer); pauseCommitTimer = setTimeout(() => commitCapturedSpeech(latestTranscript, myToken), 240); }
       };
 
       r.onerror = (ev) => {
         if (myToken !== activeTurnToken) return;
         const err = ev?.error || 'mic';
         if (err === 'not-allowed' || err === 'service-not-allowed') {
-          if (fromGesture) {
-            endConversationSession('Tap here to confirm Mic');
-            showLivePill('👍 Voice Ready — Tap here to confirm Mic', 'ai', 5000);
-          } else {
-            endConversationSession('Mic permission denied');
-            toast('Microphone permission denied — allow mic in browser settings', 'err');
-          }
+          endConversationSession(fromGesture ? 'Tap here to confirm Mic' : 'Mic permission denied');
+          if (!fromGesture) toast('Microphone permission denied', 'err');
         } else if (err === 'audio-capture') {
           endConversationSession('Microphone unavailable');
           toast('No microphone available on this device', 'err');
@@ -1803,87 +1563,46 @@ export const VoiceAI = (() => {
 
       r.onend = () => {
         if (myToken !== activeTurnToken) return;
-        listening = false;
-        recognition = null;
-        clearTimeout(pauseCommitTimer);
-
-        if (!turnCommitted && latestTranscript.trim()) {
-          commitCapturedSpeech(latestTranscript, myToken);
-          return;
-        }
-
+        listening = false; recognition = null; clearTimeout(pauseCommitTimer);
+        if (!turnCommitted && latestTranscript.trim()) { commitCapturedSpeech(latestTranscript, myToken); return; }
         updateVoiceUI();
-
         if (conversationActive && autoFollowUp && !processingAI && !speakingNow && isHost()) {
-          if (!gotAnySpeechThisTurn) consecutiveEmptyTurns++;
-          else consecutiveEmptyTurns = 0;
-
+          if (!gotAnySpeechThisTurn) consecutiveEmptyTurns++; else consecutiveEmptyTurns = 0;
           if (consecutiveEmptyTurns >= MAX_EMPTY_FOLLOWUP_CYCLES) {
             endConversationSession('Paused (no speech) — tap here to resume');
             showLivePill('🎙️ Mic paused — tap here to speak again', 'ai', 6000);
             return;
           }
-
           const remMs = idleDeadlineTs - performance.now();
           if (remMs > 1500) {
             const backoffMs = consecutiveEmptyTurns === 0 ? 450 : (consecutiveEmptyTurns === 1 ? 900 : 1800);
             clearTimeout(restartTimer);
-            restartTimer = setTimeout(() => {
-              if (conversationActive && autoFollowUp && !listening && !processingAI && !speakingNow && isHost()) {
-                openSingleRecognitionTurn({ isFollowUp: true });
-              }
-            }, backoffMs);
+            restartTimer = setTimeout(() => { if (conversationActive && autoFollowUp && !listening && !processingAI && !speakingNow && isHost()) openSingleRecognitionTurn({ isFollowUp: true }); }, backoffMs);
             return;
           }
           endConversationSession('Mic auto-off (60s silence)');
-          toast('Voice mic turned off after 60s silence', 'info');
           return;
         }
-
-        if (!conversationActive && !processingAI) {
-          pillHideTimer = setTimeout(() => {
-            if (!listening && !processingAI && !conversationActive && livePill) livePill.style.display = 'none';
-          }, 900);
-        }
+        if (!conversationActive && !processingAI) pillHideTimer = setTimeout(() => { if (!listening && !processingAI && !conversationActive && livePill) livePill.style.display = 'none'; }, 900);
       };
 
       r.start();
     } catch (_) {
-      if (fromGesture) {
-        endConversationSession('Tap here to confirm Mic');
-        showLivePill('👍 Voice Ready — Tap here to confirm Mic', 'ai', 5000);
-      } else if (isFollowUp) {
-        endConversationSession('Standing by — tap Mic to continue');
-      } else {
-        endConversationSession('Could not start mic');
-        toast('Could not start microphone — try tapping again', 'warn');
-      }
+      endConversationSession(fromGesture ? 'Tap here to confirm Mic' : 'Could not start mic');
     }
   }
 
   async function processTranscript(rawTranscript, { fromVoice = false } = {}) {
     if (!isHost()) return;
     const raw = (rawTranscript || '').trim();
-    if (!raw) {
-      if (fromVoice) scheduleFollowUpTurn();
-      return;
-    }
-
+    if (!raw) { if (fromVoice) scheduleFollowUpTurn(); return; }
     const t0 = performance.now();
 
     const stopInfo = checkStopCommand(raw);
     if (stopInfo.isPureStop) {
       cancelSpeechNow();
       pushChatBubble('user', raw);
-      const byeMsg = 'Mic off. Show 👍 Thumbs Up or tap AI Voice anytime.';
-      pushChatBubble('bot', byeMsg, { model: 'Instant', ms: Math.round(performance.now() - t0) });
-      VoiceChat3D.setState({
-        status: 'idle',
-        lastUser: lastCompletedUser,
-        lastAi: lastCompletedAi,
-        liveRole: 'ai',
-        liveText: 'Standing by — mic off'
-      }, { immediate: true });
+      pushChatBubble('bot', 'Mic off. Tap Voice or show 👍 Thumbs Up anytime.', { model: 'Instant', ms: Math.round(performance.now() - t0) });
       endConversationSession('Mic off', { speakGoodbye: false });
       toast('Voice mic turned OFF', 'info');
       return;
@@ -1891,14 +1610,8 @@ export const VoiceAI = (() => {
 
     const effectiveText = stopInfo.hasTrailingStop ? stopInfo.stripped : raw;
     pushChatBubble('user', raw);
-
-    VoiceChat3D.setState({
-      status: 'thinking',
-      lastUser: lastCompletedUser,
-      lastAi: lastCompletedAi,
-      liveRole: 'user',
-      liveText: effectiveText
-    }, { immediate: true });
+    VoiceBuddy3D.setState('thinking', { objId: STATE.selectedId });
+    VoiceChat3D.setState({ status: 'thinking', lastUser: lastCompletedUser, lastAi: lastCompletedAi, liveRole: 'user', liveText: effectiveText }, { immediate: true });
 
     const apiKey = getSavedGeminiKey();
     const shouldTryLocalFirst = !apiKey || brainMode === 'hybrid';
@@ -1910,40 +1623,25 @@ export const VoiceAI = (() => {
         const chips = executeSpatialActions(localActions);
         const summary = chips.join(' • ') || 'Done!';
         const ms = Math.max(1, Math.round(performance.now() - t0));
-
         recordTurnMemory(effectiveText, summary, localActions);
         pushChatBubble('bot', summary, { chips, model: 'Instant', ms });
         showLivePill(`✓ ${summary}`, 'ok', shouldEndConvo ? 2200 : 1800);
         toast(summary, 'ok');
 
-        VoiceChat3D.setState({
-          status: speakReplies ? 'speaking' : 'idle',
-          lastUser: lastCompletedUser,
-          lastAi: lastCompletedAi,
-          liveRole: 'ai',
-          liveText: summary
-        }, { immediate: true });
+        VoiceBuddy3D.setState(speakReplies ? 'speaking' : 'idle', { objId: STATE.selectedId, actFlashMs: 1100 });
+        VoiceChat3D.setState({ status: speakReplies ? 'speaking' : 'idle', lastUser: lastCompletedUser, lastAi: lastCompletedAi, liveRole: 'ai', liveText: summary }, { immediate: true });
 
         await speakTextAsync(summary, { maxWaitMs: 1200 });
-        lastCompletedUser = effectiveText;
-        lastCompletedAi = summary;
-
-        if (shouldEndConvo) {
-          endConversationSession('Done — mic off');
-        } else if (fromVoice && autoFollowUp && conversationActive) {
-          scheduleFollowUpTurn();
-        } else {
-          VoiceChat3D.setState({ status: 'idle' }, { immediate: true });
-          if (fromVoice) endConversationSession(summary);
-        }
+        lastCompletedUser = effectiveText; lastCompletedAi = summary;
+        if (shouldEndConvo) endConversationSession('Done — mic off');
+        else if (fromVoice && autoFollowUp && conversationActive) scheduleFollowUpTurn();
+        else { VoiceBuddy3D.setState('idle'); VoiceChat3D.setState({ status: 'idle' }, { immediate: true }); if (fromVoice) endConversationSession(summary); }
         return;
       }
     }
 
     if (apiKey) {
-      processingAI = true;
-      updateVoiceUI();
-      showLivePill(`AI: "${effectiveText}"…`, 'ai', 0);
+      processingAI = true; updateVoiceUI(); showLivePill(`AI: "${effectiveText}"…`, 'ai', 0);
       try {
         const res = await callGeminiInteractive(effectiveText, apiKey, geminiTurns);
         const ms = Math.round(performance.now() - t0);
@@ -1957,58 +1655,33 @@ export const VoiceAI = (() => {
         showLivePill(chips.length ? `✓ ${replyText}` : `✨ ${replyText}`, chips.length ? 'ok' : 'ai', shouldEndConvo ? 2600 : 2200);
         if (chips.length) toast(chips.join(' • '), 'ok');
 
-        processingAI = false;
-        updateVoiceUI();
-
-        VoiceChat3D.setState({
-          status: speakReplies ? 'speaking' : 'idle',
-          lastUser: lastCompletedUser,
-          lastAi: lastCompletedAi,
-          liveRole: 'ai',
-          liveText: replyText
-        }, { immediate: true });
+        processingAI = false; updateVoiceUI();
+        VoiceBuddy3D.setState(speakReplies ? 'speaking' : 'idle', { objId: STATE.selectedId, actFlashMs: chips.length ? 1100 : 0 });
+        VoiceChat3D.setState({ status: speakReplies ? 'speaking' : 'idle', lastUser: lastCompletedUser, lastAi: lastCompletedAi, liveRole: 'ai', liveText: replyText }, { immediate: true });
 
         await speakTextAsync(replyText, { maxWaitMs: 1500 });
-        lastCompletedUser = effectiveText;
-        lastCompletedAi = replyText;
-
-        if (shouldEndConvo) {
-          endConversationSession('Conversation ended — mic off');
-          toast('Conversation ended — mic OFF', 'info');
-        } else if (fromVoice && autoFollowUp && conversationActive) {
-          scheduleFollowUpTurn();
-        } else {
-          VoiceChat3D.setState({ status: 'idle' }, { immediate: true });
-          if (fromVoice) endConversationSession(replyText);
-        }
+        lastCompletedUser = effectiveText; lastCompletedAi = replyText;
+        if (shouldEndConvo) endConversationSession('Conversation ended — mic off');
+        else if (fromVoice && autoFollowUp && conversationActive) scheduleFollowUpTurn();
+        else { VoiceBuddy3D.setState('idle'); VoiceChat3D.setState({ status: 'idle' }, { immediate: true }); if (fromVoice) endConversationSession(replyText); }
         return;
       } catch (err) {
-        processingAI = false;
-        updateVoiceUI();
-        const fallbackActs = parseLocalTranscript(effectiveText);
-        if (fallbackActs.length) {
-          const chips = executeSpatialActions(fallbackActs);
-          const summary = chips.join(' • ');
-          pushChatBubble('bot', `${summary} (Local fallback)`, { chips, model: 'Local' });
-          VoiceChat3D.setState({ status: 'speaking', liveRole: 'ai', liveText: summary }, { immediate: true });
-          await speakTextAsync(summary, { maxWaitMs: 1200 });
-          lastCompletedUser = effectiveText;
-          lastCompletedAi = summary;
-        } else {
-          const errMsg = err?.message || 'Check your Gemini API key';
-          pushChatBubble('bot', `Gemini error: ${errMsg}`, { model: 'Error' });
-          VoiceChat3D.setState({ status: 'idle', liveRole: 'ai', liveText: 'Gemini key error — check Voice AI tab' }, { immediate: true });
-          showLivePill('Gemini error — tap Test Key', 'rec', 2600);
-          toast('Gemini AI: ' + errMsg, 'warn');
-        }
+        processingAI = false; updateVoiceUI();
+        const errMsg = err?.message || 'Check your Gemini API key';
+        pushChatBubble('bot', `Gemini error: ${errMsg}`, { model: 'Error' });
+        VoiceBuddy3D.setState('idle');
+        VoiceChat3D.setState({ status: 'idle', liveRole: 'ai', liveText: 'Gemini key error' }, { immediate: true });
+        showLivePill('Gemini error — tap Test Key', 'rec', 2600);
+        toast('Gemini AI: ' + errMsg, 'warn');
         if (shouldEndConvo) endConversationSession('Mic off');
         else if (fromVoice && autoFollowUp && conversationActive) scheduleFollowUpTurn();
         return;
       }
     }
 
-    const hint = 'Try "add gold rocket", "move rocket left", "delete it", or add your free Gemini key in Voice AI tab.';
+    const hint = 'Try "add gold rocket", "move rocket right", "delete it", or paste a free Gemini key below.';
     pushChatBubble('bot', hint, { model: 'Local' });
+    VoiceBuddy3D.setState('idle');
     VoiceChat3D.setState({ status: 'idle', liveRole: 'ai', liveText: hint }, { immediate: true });
     showLivePill('Didn’t catch that — try again or say "off now"', 'rec', 2400);
     if (shouldEndConvo) endConversationSession('Mic off');
@@ -2016,138 +1689,69 @@ export const VoiceAI = (() => {
   }
 
   async function testGeminiKey() {
-    const keyInp = $('inp-gemini-key');
-    const apiKey = (keyInp?.value || getSavedGeminiKey()).trim();
-    if (!apiKey) {
-      toast('Paste your free Gemini API key from aistudio.google.com first', 'warn');
-      return;
-    }
-    saveGeminiKey(apiKey);
-    processingAI = true;
-    updateVoiceUI();
-    showLivePill('Testing Gemini speed…', 'ai', 0);
+    const apiKey = ($('inp-gemini-key')?.value || getSavedGeminiKey()).trim();
+    if (!apiKey) { toast('Paste your free Gemini API key first', 'warn'); return; }
+    saveGeminiKey(apiKey); processingAI = true; updateVoiceUI(); showLivePill('Testing Gemini speed…', 'ai', 0);
     const t0 = performance.now();
     try {
       const res = await callGeminiInteractive('', apiKey, [], { testOnly: true });
       const ms = Math.round(performance.now() - t0);
       connectedModel = res.model || 'gemini-3.5-flash-lite';
-      pushChatBubble('bot', `Connected to ${connectedModel} in ${ms}ms! Tap AI Voice or show 👍 Thumbs Up.`, { model: connectedModel, ms });
+      pushChatBubble('bot', `Connected to ${connectedModel} in ${ms}ms!`, { model: connectedModel, ms });
       showLivePill(`✓ ${connectedModel} (${ms}ms)`, 'ok', 2500);
       toast(`Connected: ${connectedModel} (${ms}ms)!`, 'ok');
     } catch (err) {
-      connectedModel = '';
-      setCachedModelId('');
-      const msg = err?.message || 'Invalid key';
-      pushChatBubble('bot', `Key test failed: ${msg}`, { model: 'Error' });
-      showLivePill('Key test failed — check API key', 'rec', 2600);
-      toast('Key test failed: ' + msg, 'err');
-    } finally {
-      processingAI = false;
-      updateVoiceUI();
-    }
+      connectedModel = ''; setCachedModelId('');
+      pushChatBubble('bot', `Key test failed: ${err?.message || 'Invalid key'}`, { model: 'Error' });
+      toast('Key test failed: ' + (err?.message || 'Invalid key'), 'err');
+    } finally { processingAI = false; updateVoiceUI(); }
   }
 
   async function startListening({ fromGesture = false } = {}) {
-    if (!isHost()) {
-      toast('Voice AI is Host-only', 'warn');
-      return;
-    }
-    if (!SpeechCtor) {
-      toast('Browser mic unavailable — chat with AI in the Voice AI tab!', 'warn');
-      window.selectDrawerTab?.('voice');
-      $('inp-voice-cmd')?.focus();
-      return;
-    }
+    if (!isHost()) { toast('Voice AI is Host-only', 'warn'); return; }
+    if (!SpeechCtor) { toast('Browser mic unavailable — type commands in Voice AI tab!', 'warn'); window.selectDrawerTab?.('voice'); return; }
+    cancelSpeechNow(); stopCurrentRecognitionOnly();
+    conversationActive = true; consecutiveEmptyTurns = 0;
+    const startToken = ++activeTurnToken; updateVoiceUI();
 
-    cancelSpeechNow();
-    stopCurrentRecognitionOnly();
-    conversationActive = true;
-    consecutiveEmptyTurns = 0;
-    const startToken = ++activeTurnToken;
-    updateVoiceUI();
-
+    VoiceBuddy3D.setState('speaking', { objId: STATE.selectedId, wake: true });
     if (greetingEnabled) {
       const greet = GREETINGS[greetingIdx++ % GREETINGS.length];
       pushChatBubble('bot', greet, { model: fromGesture ? '👍 Gesture' : 'Greeting' });
       showLivePill(`✨ ${greet}`, 'ai', 0);
-      VoiceChat3D.setState({
-        status: 'speaking',
-        lastUser: lastCompletedUser,
-        lastAi: lastCompletedAi,
-        liveRole: 'ai',
-        liveText: greet
-      }, { immediate: true });
-
+      VoiceChat3D.setState({ status: 'speaking', lastUser: lastCompletedUser, lastAi: lastCompletedAi, liveRole: 'ai', liveText: greet }, { immediate: true });
       await speakTextAsync(greet, { force: true, maxWaitMs: 1300 });
-
       if (!conversationActive || startToken !== activeTurnToken) return;
       await new Promise((r) => setTimeout(r, 220));
       if (!conversationActive || startToken !== activeTurnToken) return;
     }
-
     idleDeadlineTs = performance.now() + (autoFollowUp ? IDLE_CONVO_TIMEOUT_MS : SINGLE_TURN_SILENCE_MS);
     startIdleWatchdog();
     openSingleRecognitionTurn({ isFollowUp: false, fromGesture });
   }
 
-  function stopListening() {
-    endConversationSession('Mic off');
-    if (livePill) livePill.style.display = 'none';
-  }
-
-  function toggleListening() {
-    if (!isHost()) return;
-    if (listening || conversationActive || speakingNow) {
-      stopListening();
-      toast('Voice mic OFF', 'info');
-    } else {
-      startListening({ fromGesture: false });
-    }
-  }
+  function stopListening() { endConversationSession('Mic off'); if (livePill) livePill.style.display = 'none'; }
+  function toggleListening() { if (!isHost()) return; if (listening || conversationActive || speakingNow) { stopListening(); toast('Voice mic OFF', 'info'); } else startListening({ fromGesture: false }); }
 
   function mountUI() {
     injectStyles();
-
     bind('btn-viewer-3dchat-toggle', 'click', () => {
       const next = !VoiceChat3D.isViewerLocalVisible();
-      VoiceChat3D.setViewerLocalVisible(next);
-      chat3DEnabled = next;
-      savePrefs();
-      updateVoiceUI();
-      toast(next ? '3D Floating Voice Chat ON' : '3D Floating Voice Chat hidden locally', 'ok');
+      VoiceChat3D.setViewerLocalVisible(next); chat3DEnabled = next; savePrefs(); updateVoiceUI();
     });
 
     if (!$('voice-live-pill')) {
-      livePill = document.createElement('div');
-      livePill.id = 'voice-live-pill';
-      livePill.className = 'host-only';
-      livePill.title = 'Tap to stop or resume mic';
+      livePill = document.createElement('div'); livePill.id = 'voice-live-pill'; livePill.className = 'host-only';
       livePill.innerHTML = '<span id="voice-live-dot"></span><span id="voice-live-text">Listening…</span>';
       livePill.addEventListener('beforexrselect', (e) => e.preventDefault());
-      livePill.addEventListener('click', () => {
-        if (listening || conversationActive || speakingNow) {
-          stopListening();
-          toast('Voice mic OFF', 'info');
-        } else {
-          startListening({ fromGesture: false });
-        }
-      });
-      $('app-root')?.appendChild(livePill);
-      livePillDot = $('voice-live-dot');
-      livePillText = $('voice-live-text');
+      livePill.addEventListener('click', () => { if (listening || conversationActive || speakingNow) stopListening(); else startListening({ fromGesture: false }); });
+      $('app-root')?.appendChild(livePill); livePillDot = $('voice-live-dot'); livePillText = $('voice-live-text');
     }
 
     const hudRight = document.querySelector('.hud-right');
     if (hudRight && !$('btn-voice-mic')) {
-      btnTopMic = document.createElement('button');
-      btnTopMic.id = 'btn-voice-mic';
-      btnTopMic.type = 'button';
-      btnTopMic.className = 'hud-pill host-only';
-      btnTopMic.title = 'Host Interactive Gemini Voice AI';
-      btnTopMic.innerHTML = `
-        <svg class="ic" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
-        <span class="lbl">Voice</span>
-      `;
+      btnTopMic = document.createElement('button'); btnTopMic.id = 'btn-voice-mic'; btnTopMic.type = 'button'; btnTopMic.className = 'hud-pill host-only';
+      btnTopMic.innerHTML = `<svg class="ic" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg><span class="lbl">Voice</span>`;
       btnTopMic.addEventListener('beforexrselect', (e) => e.preventDefault());
       btnTopMic.addEventListener('click', toggleListening);
       hudRight.insertBefore(btnTopMic, $('btn-tools-menu') || null);
@@ -2155,12 +1759,8 @@ export const VoiceAI = (() => {
 
     const arBar = $('ar-touch-bar');
     if (arBar && !$('btn-ar-voice')) {
-      btnArMic = document.createElement('button');
-      btnArMic.id = 'btn-ar-voice';
-      btnArMic.type = 'button';
-      btnArMic.className = 'btn sm primary';
-      btnArMic.style.cssText = 'border-radius:999px;padding:4px 10px;';
-      btnArMic.textContent = 'Mic';
+      btnArMic = document.createElement('button'); btnArMic.id = 'btn-ar-voice'; btnArMic.type = 'button'; btnArMic.className = 'btn sm primary';
+      btnArMic.style.cssText = 'border-radius:999px;padding:4px 10px;'; btnArMic.textContent = 'Mic';
       btnArMic.addEventListener('beforexrselect', (e) => e.preventDefault());
       btnArMic.addEventListener('click', toggleListening);
       arBar.insertBefore(btnArMic, $('btn-ar-touch-undo') || null);
@@ -2168,23 +1768,15 @@ export const VoiceAI = (() => {
 
     const mountHost = $('voice-ai-mount') || $('pane-voice') || $('pane-vision');
     if (mountHost && !$('card-voice-ai')) {
-      const card = document.createElement('div');
-      card.id = 'card-voice-ai';
-      card.className = 'card';
+      const card = document.createElement('div'); card.id = 'card-voice-ai'; card.className = 'card';
       card.innerHTML = `
-        <div class="card-t">
-          <span>Interactive Host Voice AI</span>
-          <span id="badge-voice-state" class="badge cyan">Fast Local Mode</span>
-        </div>
-
+        <div class="card-t"><span>Interactive Host Voice AI</span><span id="badge-voice-state" class="badge cyan">Fast Local Mode</span></div>
         <div class="row">
-          <button id="btn-voice-3dchat-toggle" class="btn sm" style="flex:1;" type="button">3D Voice Chat: OFF</button>
-          <button id="btn-voice-greeting" class="btn sm active" type="button">Greeting: ON</button>
+          <button id="btn-voice-buddy-toggle" class="btn sm primary active" style="flex:1;" type="button">3D AI Buddy: ON</button>
+          <button id="btn-voice-3dchat-toggle" class="btn sm" type="button">3D Chat: OFF</button>
           <button id="btn-voice-tts" class="btn sm active" type="button">Voice Replies: ON</button>
         </div>
-
         <div id="ai-chat-log" class="ai-chat-log no-scroll"></div>
-
         <div class="ai-sugg-row no-scroll">
           <button type="button" class="ai-sugg-btn" data-prompt="Add a gold rocket on the left">+ Gold Rocket</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Move rocket right">Move Rocket Right</button>
@@ -2193,159 +1785,82 @@ export const VoiceAI = (() => {
           <button type="button" class="ai-sugg-btn" data-prompt="Switch to AR view">Switch to AR</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Undo">Undo</button>
         </div>
-
         <div class="row">
           <input id="inp-voice-cmd" class="inp" style="flex:1;min-width:140px;" placeholder="Ask AI or give any voice/app command..." />
           <button id="btn-voice-panel-listen" class="btn primary sm" type="button">Start Conversation</button>
           <button id="btn-voice-run-txt" class="btn emerald sm" type="button">Send</button>
         </div>
-
         <div class="row">
+          <button id="btn-voice-greeting" class="btn sm active" type="button">Greeting: ON</button>
           <button id="btn-voice-followup" class="btn sm active" type="button">Follow-Up: 60s ON</button>
           <button id="btn-voice-route" class="btn sm active" type="button">Hybrid Fast</button>
           <button id="btn-voice-clear-chat" class="btn sm" type="button">Clear Chat</button>
         </div>
-
         <div class="divider"></div>
-
-        <div class="card-t">
-          <span>Free Gemini API Key (aistudio.google.com)</span>
-          <span id="voice-gemini-badge" class="badge">Free Key Slot</span>
-        </div>
+        <div class="card-t"><span>Free Gemini API Key (aistudio.google.com)</span><span id="voice-gemini-badge" class="badge">Free Key Slot</span></div>
         <div class="row">
-          <input id="inp-gemini-key" class="inp mono" type="password" autocomplete="off" style="flex:1;min-width:145px;" placeholder="Paste AIza... free key (stored on this phone only)" />
+          <input id="inp-gemini-key" class="inp mono" type="password" autocomplete="off" style="flex:1;min-width:145px;" placeholder="Paste AIza... free key" />
           <button id="btn-gemini-save" class="btn sm indigo" type="button">Save Key</button>
           <button id="btn-gemini-test" class="btn sm emerald" type="button">Test Key</button>
           <button id="btn-gemini-clear" class="btn sm danger" type="button">Clear</button>
         </div>
-        <div class="muted">
-          Hold <b>👍 Thumbs Up (1.0s)</b> with Hand Gestures ON (or tap <b>Voice</b>) to greet &amp; start listening. Say <b>"off now"</b> or <b>"stop listening"</b> to stop.
-        </div>
       `;
       mountHost.appendChild(card);
+      chatLogEl = $('ai-chat-log'); btnPanelListen = $('btn-voice-panel-listen'); badgeVoiceState = $('badge-voice-state');
 
-      chatLogEl = $('ai-chat-log');
-      btnPanelListen = $('btn-voice-panel-listen');
-      badgeVoiceState = $('badge-voice-state');
-
-      bind('btn-voice-3dchat-toggle', 'click', () => {
-        chat3DEnabled = !chat3DEnabled;
-        VoiceChat3D.setHostVisible(chat3DEnabled);
-        savePrefs();
-        updateVoiceUI();
-        toast(chat3DEnabled ? '3D Floating Voice Chat ON (Host + Viewers)' : '3D Floating Voice Chat OFF', 'ok');
+      bind('btn-voice-buddy-toggle', 'click', () => {
+        buddyEnabled = !buddyEnabled; VoiceBuddy3D.setEnabled(buddyEnabled); savePrefs(); updateVoiceUI();
+        toast(buddyEnabled ? '3D AI Buddy ON' : '3D AI Buddy OFF', 'ok');
       });
-      bind('btn-voice-greeting', 'click', () => {
-        greetingEnabled = !greetingEnabled;
-        savePrefs();
-        updateVoiceUI();
-      });
+      bind('btn-voice-3dchat-toggle', 'click', () => { chat3DEnabled = !chat3DEnabled; VoiceChat3D.setHostVisible(chat3DEnabled); savePrefs(); updateVoiceUI(); });
+      bind('btn-voice-greeting', 'click', () => { greetingEnabled = !greetingEnabled; savePrefs(); updateVoiceUI(); });
       bind('btn-voice-panel-listen', 'click', toggleListening);
-      bind('btn-voice-followup', 'click', () => {
-        autoFollowUp = !autoFollowUp;
-        savePrefs();
-        updateVoiceUI();
-        toast(autoFollowUp ? 'Auto-Follow-Up ON (60s silence auto-off)' : 'Switched to Single Turn mode', 'ok');
-      });
-      bind('btn-voice-route', 'click', () => {
-        brainMode = brainMode === 'hybrid' ? 'gemini' : 'hybrid';
-        savePrefs();
-        updateVoiceUI();
-      });
-      bind('btn-voice-tts', 'click', () => {
-        speakReplies = !speakReplies;
-        savePrefs();
-        if (!speakReplies) cancelSpeechNow();
-        updateVoiceUI();
-      });
-      bind('btn-voice-clear-chat', 'click', () => {
-        chatMessages.length = 0;
-        geminiTurns.length = 0;
-        lastCompletedUser = '';
-        lastCompletedAi = '';
-        VoiceChat3D.clearContent();
-        renderChatLog();
-      });
-
-      card.querySelectorAll('.ai-sugg-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const p = btn.dataset.prompt;
-          if (p) processTranscript(p, { fromVoice: false });
-        });
-      });
-
-      const runTyped = () => {
-        const inp = $('inp-voice-cmd');
-        const val = (inp?.value || '').trim();
-        if (!val) return;
-        inp.value = '';
-        processTranscript(val, { fromVoice: false });
-      };
+      bind('btn-voice-followup', 'click', () => { autoFollowUp = !autoFollowUp; savePrefs(); updateVoiceUI(); });
+      bind('btn-voice-route', 'click', () => { brainMode = brainMode === 'hybrid' ? 'gemini' : 'hybrid'; savePrefs(); updateVoiceUI(); });
+      bind('btn-voice-tts', 'click', () => { speakReplies = !speakReplies; savePrefs(); if (!speakReplies) cancelSpeechNow(); updateVoiceUI(); });
+      bind('btn-voice-clear-chat', 'click', () => { chatMessages.length = 0; geminiTurns.length = 0; lastCompletedUser = ''; lastCompletedAi = ''; VoiceChat3D.clearContent(); renderChatLog(); });
+      card.querySelectorAll('.ai-sugg-btn').forEach((btn) => btn.addEventListener('click', () => { if (btn.dataset.prompt) processTranscript(btn.dataset.prompt, { fromVoice: false }); }));
+      const runTyped = () => { const inp = $('inp-voice-cmd'), val = (inp?.value || '').trim(); if (!val) return; inp.value = ''; processTranscript(val, { fromVoice: false }); };
       bind('btn-voice-run-txt', 'click', runTyped);
       bind('inp-voice-cmd', 'keydown', (e) => { if (e.key === 'Enter') runTyped(); });
-
-      const keyInp = $('inp-gemini-key');
-      if (keyInp) keyInp.value = getSavedGeminiKey();
-      bind('btn-gemini-save', 'click', () => {
-        const val = ($('inp-gemini-key')?.value || '').trim();
-        if (!val) { toast('Paste your AIza... Gemini API key first', 'warn'); return; }
-        saveGeminiKey(val);
-        renderChatLog();
-        toast('Gemini API key saved — tap Test Key to verify!', 'ok');
-      });
+      const keyInp = $('inp-gemini-key'); if (keyInp) keyInp.value = getSavedGeminiKey();
+      bind('btn-gemini-save', 'click', () => { const v = ($('inp-gemini-key')?.value || '').trim(); if (v) { saveGeminiKey(v); renderChatLog(); toast('Gemini key saved!', 'ok'); } });
       bind('btn-gemini-test', 'click', testGeminiKey);
-      bind('btn-gemini-clear', 'click', () => {
-        if ($('inp-gemini-key')) $('inp-gemini-key').value = '';
-        saveGeminiKey('');
-        renderChatLog();
-        toast('Gemini key cleared — using Fast Local Mode', 'info');
-      });
+      bind('btn-gemini-clear', 'click', () => { if ($('inp-gemini-key')) $('inp-gemini-key').value = ''; saveGeminiKey(''); renderChatLog(); toast('Gemini key cleared', 'info'); });
     }
-
-    renderChatLog();
-    updateVoiceUI();
+    renderChatLog(); updateVoiceUI();
   }
 
-  function ensureMounted() {
-    try {
-      mountUI();
-    } catch (err) {
-      console.error('VoiceAI mount error:', err);
-    }
-  }
-
+  function ensureMounted() { try { mountUI(); } catch (err) { console.error('VoiceAI mount error:', err); } }
   function init() {
     try {
-      loadPrefs();
-      mountUI();
-
+      loadPrefs(); mountUI();
       if (!initialized) {
         initialized = true;
         window.unlockVoiceAudio = unlockVoiceAudio;
-        window.startVoiceAIFromGesture = () => {
-          if (!isHost()) return false;
-          if (listening || conversationActive || speakingNow) return false;
-          startListening({ fromGesture: true });
-          return true;
-        };
+        window.startVoiceAIFromGesture = () => { if (!isHost() || listening || conversationActive || speakingNow) return false; startListening({ fromGesture: true }); return true; };
         window.isVoiceAIActive = () => Boolean(listening || conversationActive || speakingNow);
         window.addEventListener('pagehide', stopListening);
       }
-    } catch (err) {
-      console.error('VoiceAI init error:', err);
-    }
+    } catch (err) { console.error('VoiceAI init error:', err); }
   }
 
   return {
-    init,
-    ensureMounted,
+    init, ensureMounted,
     start: () => startListening({ fromGesture: false }),
-    stop: stopListening,
-    toggle: toggleListening,
+    stop: stopListening, toggle: toggleListening,
     runCommand: (txt) => processTranscript(txt, { fromVoice: false }),
     isListening: () => listening || conversationActive,
-    is3DChatActive: () => VoiceChat3D.isActive(),
-    update3DChat: (dt, now) => VoiceChat3D.update(dt, now),
+    isVisualsActive: () => VoiceBuddy3D.isActive() || VoiceChat3D.isActive(),
+    updateVisuals: (dt, now) => {
+      if (VoiceBuddy3D.isActive()) VoiceBuddy3D.update(dt, now);
+      if (VoiceChat3D.isActive()) VoiceChat3D.update(dt, now);
+    },
+    is3DChatActive: () => VoiceBuddy3D.isActive() || VoiceChat3D.isActive(),
+    update3DChat: (dt, now) => {
+      if (VoiceBuddy3D.isActive()) VoiceBuddy3D.update(dt, now);
+      if (VoiceChat3D.isActive()) VoiceChat3D.update(dt, now);
+    },
     applyRemoteVoiceHud: (vh) => VoiceChat3D.applyRemote(vh)
   };
 })();
