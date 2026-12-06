@@ -672,7 +672,7 @@ export async function launchAppleQuickLookUSDZ() {
     const a = document.createElement('a');
     a.setAttribute('rel', 'ar');
     a.setAttribute('href', url);
-    a.setAttribute('download', 'SpacialSync_Scene.usdz');
+    a.setAttribute('download', 'SpatialSync_Scene.usdz');
     const img = document.createElement('img');
     img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
     img.alt = '';
