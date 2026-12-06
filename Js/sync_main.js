@@ -1187,7 +1187,7 @@ bind('btn-close-fs', 'click', () => {
 bind('btn-dl-svg', 'click', () => {
   const blob = new Blob([generateCharucoSVG(STATE.boardConfig, true)], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob), a = document.createElement('a');
-  a.href = url; a.download = `SpacialSync_Board_${STATE.boardConfig.sheetW_mm.toFixed(0)}x${STATE.boardConfig.sheetH_mm.toFixed(0)}mm.svg`;
+  a.href = url; a.download = `SpatialSync_Board_${STATE.boardConfig.sheetW_mm.toFixed(0)}x${STATE.boardConfig.sheetH_mm.toFixed(0)}mm.svg`;
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   toast('Downloaded Vector SVG', 'ok');
@@ -1195,7 +1195,7 @@ bind('btn-dl-svg', 'click', () => {
 bind('btn-dl-png', 'click', () => {
   const a = document.createElement('a');
   a.href = masterBoardCanvas.toDataURL('image/png');
-  a.download = `SpacialSync_Board_${STATE.boardConfig.sheetW_mm.toFixed(0)}x${STATE.boardConfig.sheetH_mm.toFixed(0)}mm.png`;
+  a.download = `SpatialSync_Board_${STATE.boardConfig.sheetW_mm.toFixed(0)}x${STATE.boardConfig.sheetH_mm.toFixed(0)}mm.png`;
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
   toast('Downloaded PNG', 'ok');
 });
