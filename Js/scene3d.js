@@ -10,6 +10,8 @@ import {
 } from './state.js';
 import { masterBoardCanvas } from './charuco.js';
 import { DepthOcclusion } from './depth_occlusion.js';
+import { buildCADMesh, exportObjectToSTL } from './cad_builder.js';
+
 
 export const glCanvas = $('gl-canvas');
 export const ovCanvas = $('overlay-canvas');
@@ -242,6 +244,15 @@ function mountUpgrade4TouchUI() {
     grp.appendChild(btnObjUndo);
     grp.appendChild(resetSelBtn);
     grp.appendChild(btnResetAll);
+    
+    const btnExportSTL = document.createElement('button');
+    btnExportSTL.id = 'btn-obj-stl';
+    btnExportSTL.type = 'button';
+    btnExportSTL.className = 'btn sm emerald';
+    btnExportSTL.textContent = 'Export STL';
+    btnExportSTL.addEventListener('click', exportSelectedObjectSTL);
+    grp.appendChild(btnExportSTL);
+
 
     resetSelBtn.addEventListener('click', () => pushUndoSnapshot(), { capture: true });
   }
@@ -296,6 +307,12 @@ function mountUpgrade4TouchUI() {
   updateUndoButtonsUI();
 }
 mountUpgrade4TouchUI();
+export async function exportSelectedObjectSTL() {
+  const sel = getSelectedObj();
+  if (!sel) { toast('Select a 3D object first', 'warn'); return false; }
+  const rt = objectRuntimes.get(sel.id);
+  return await exportObjectToSTL(rt?.pivot, sel.name);
+}
 
 export function dispose3D(grp) {
   if (!grp) return;
@@ -545,7 +562,10 @@ export async function reconcileSceneObjects() {
       rt.sig = sig;
       if (rt.root) { rt.pivot.remove(rt.root); dispose3D(rt.root); rt.root = null; }
       try {
-        const built = (o.kind === 'preset' || o.kind === 'text3d') ? buildPresetOrTextMesh(o) : await loadCustomMesh(o);
+       const built = (o.kind === 'preset' || o.kind === 'text3d')
+          ? buildPresetOrTextMesh(o)
+          : (o.kind === 'cad' ? await buildCADMesh(o.spec, { color: o.color, wf: o.wf }) : await loadCustomMesh(o));
+
         if (objectRuntimes.get(o.id) === rt && rt.sig === sig) {
           rt.root = built.root; rt.anim = built.anim; rt.exp = built.exp; rt.pivot.add(rt.root);
         } else dispose3D(built.root);
