@@ -398,6 +398,7 @@ function renderRejoinLastRoomBar() {
    1. PER-DEVICE ROOM IDENTITY, JOINED ROSTER & FIREBASE / LOCAL SYNC
    ========================================================================= */
 let fbDb = null, fbFns = null, fbUnsubRoom = null, fbUnsubPeers = null, syncTimer = null, hbTimer = null;
+let voiceHudTimer = null, lastVoiceHudSentTs = 0, pendingVoiceHud = null;
 let knownPeers = new Map(), peersReady = false;
 let localBus = null;
 const localRooms = new Map();
@@ -539,12 +540,23 @@ function handleLocalBus(msg) {
     room.peers.set(msg.entry.deviceId, msg.entry);
     localRooms.set(STATE.roomCode, room);
     renderParticipants(Array.from(room.peers.values()));
-    if (isHost()) localBus.postMessage({ type: 'room_sync', roomCode: STATE.roomCode, boardConfig: STATE.boardConfig, objects: serializableObjects(), scanMap: STATE.scanMap });
+    if (isHost()) {
+      localBus.postMessage({
+        type: 'room_sync',
+        roomCode: STATE.roomCode,
+        boardConfig: STATE.boardConfig,
+        objects: serializableObjects(),
+        scanMap: STATE.scanMap,
+        voiceHud: STATE.voiceHud || null
+      });
+    }
   } else if (msg.type === 'peer_leave' && msg.roomCode === STATE.roomCode) {
     const room = localRooms.get(STATE.roomCode);
     if (room) { room.peers.delete(msg.deviceId); renderParticipants(Array.from(room.peers.values())); }
   } else if (msg.type === 'room_sync' && msg.roomCode === STATE.roomCode && !isHost()) {
     applyRemoteRoomData(msg);
+  } else if (msg.type === 'voice_hud' && msg.roomCode === STATE.roomCode && !isHost()) {
+    if (msg.voiceHud) VoiceAI.applyRemoteVoiceHud?.(msg.voiceHud);
   }
 }
 
@@ -581,6 +593,13 @@ function applyRemoteRoomData(d, { silentBoardToast = false } = {}) {
       syncSlidersFromSelected();
     }
   }
+  // Host -> Viewer live 3D Floating Voice Chat sync (Viewers are read-only)
+  if (!isHost() && d.voiceHud) {
+    try {
+      const vh = typeof d.voiceHud === 'string' ? JSON.parse(d.voiceHud) : d.voiceHud;
+      if (vh) VoiceAI.applyRemoteVoiceHud?.(vh);
+    } catch (_) {}
+  }
 }
 
 const serializableObjects = () => STATE.objects.map((o) => ({ ...o, fileData: o.localOnly ? null : o.fileData }));
@@ -595,8 +614,34 @@ function syncRoomState() {
       scanMap: JSON.stringify(STATE.scanMap), updatedAt: Date.now()
     };
     if (fbDb && STATE.userId) fbFns.setDoc(roomDocRef(STATE.roomCode), payload, { merge: true }).catch(() => {});
-    else if (localBus) localBus.postMessage({ type: 'room_sync', roomCode: STATE.roomCode, boardConfig: STATE.boardConfig, objects: serializableObjects(), scanMap: STATE.scanMap });
+    else if (localBus) localBus.postMessage({ type: 'room_sync', roomCode: STATE.roomCode, boardConfig: STATE.boardConfig, objects: serializableObjects(), scanMap: STATE.scanMap, voiceHud: STATE.voiceHud || null });
   }, 65);
+}
+
+// Lightweight Host -> Viewer 3D Voice Chat Broadcast (throttled ~380ms for interim speech, immediate for final/greeting)
+function flushVoiceHudPayload() {
+  if (!isHost() || !STATE.roomCode || !pendingVoiceHud) return;
+  const vh = pendingVoiceHud;
+  pendingVoiceHud = null;
+  lastVoiceHudSentTs = performance.now();
+  if (fbDb && STATE.userId) {
+    fbFns.setDoc(roomDocRef(STATE.roomCode), { voiceHud: vh }, { merge: true }).catch(() => {});
+  } else if (localBus) {
+    localBus.postMessage({ type: 'voice_hud', roomCode: STATE.roomCode, voiceHud: vh });
+  }
+}
+
+function syncVoiceHud(hudPayload, { immediate = false } = {}) {
+  STATE.voiceHud = hudPayload;
+  if (!isHost() || !STATE.roomCode) return;
+  pendingVoiceHud = hudPayload;
+  clearTimeout(voiceHudTimer);
+  const elapsed = performance.now() - lastVoiceHudSentTs;
+  if (immediate || elapsed >= 380) {
+    flushVoiceHudPayload();
+  } else {
+    voiceHudTimer = setTimeout(flushVoiceHudPayload, Math.max(60, 380 - elapsed));
+  }
 }
 
 function subscribeRoom(code) {
@@ -629,7 +674,7 @@ async function createHostRoom() {
       await fbFns.setDoc(roomDocRef(code), {
         hostDeviceId: STATE.deviceId, hostName: STATE.deviceName,
         boardConfig: STATE.boardConfig, objects: JSON.stringify(serializableObjects()),
-        scanMap: JSON.stringify(STATE.scanMap), updatedAt: Date.now()
+        scanMap: JSON.stringify(STATE.scanMap), voiceHud: STATE.voiceHud || null, updatedAt: Date.now()
       });
       subscribeRoom(code);
       toast(`Host Room ${code} created!`, 'ok');
@@ -710,6 +755,7 @@ async function leaveRoomToLobby() {
 window.addEventListener('pagehide', cleanupPresence);
 
 hooks.syncRoomState = syncRoomState;
+hooks.syncVoiceHud = syncVoiceHud;
 hooks.sendParticipantHeartbeat = sendParticipantHeartbeat;
 
 /* =========================================================================
@@ -1200,10 +1246,11 @@ bind('btn-gaze-dwell', 'click', () => {
 });
 
 /* =========================================================================
-   4. SHARED SCENE OBJECT STEPPER + REAL-TIME RENDER & TRACKING LOOP
+   4. SHARED SCENE OBJECT STEPPER + 3D FLOATING VOICE CHAT + RENDER LOOP
    ========================================================================= */
 const lerpDeg = (cur, tgt, k) => cur + (((tgt - cur + 540) % 360) - 180) * k;
 
+// Runs every frame in 3D, AR, VR, iOS Spatial XR, AND Android ARCore XR!
 function stepSceneObjects(dt, now) {
   let selRt = null;
   for (const o of STATE.objects) {
@@ -1231,6 +1278,11 @@ function stepSceneObjects(dt, now) {
     selectionRing.position.set(selRt.pivot.position.x, 0.0012, selRt.pivot.position.z);
     selectionRing.scale.setScalar(clamp(selRt.disp.sc, 0.5, 2.0) * (1 + Math.sin(now * 0.006) * 0.06));
   }
+
+  // Smoothly update the peripheral Transparent 3D Floating Voice Chat across ALL modes (3D/AR/VR/XR)
+  try {
+    VoiceAI.update3DChat?.(dt, now);
+  } catch (_) {}
 }
 
 let frameIdx = 0, lastT = performance.now(), fpsN = 0, fpsLast = performance.now();
