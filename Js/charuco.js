@@ -98,7 +98,7 @@ export function generateCharucoSVG(cfg = STATE.boardConfig, includeRuler = true)
   }
   if (includeRuler) {
     const ry = H + 2.5, rx = Math.max(4, W - 54);
-    out.push(`<text x="4" y="${H + 6.8}" font-family="monospace" font-size="3.0" fill="#334155">SpacialSync | ${W.toFixed(1)}x${H.toFixed(1)}mm | ${cfg.cols}x${cfg.rows} (40mm sq)</text>`);
+    out.push(`<text x="4" y="${H + 6.8}" font-family="monospace" font-size="3.0" fill="#334155">SpatialSync | ${W.toFixed(1)}x${H.toFixed(1)}mm | ${cfg.cols}x${cfg.rows} (40mm sq)</text>`);
     for (let i = 0; i < 5; i++) {
       out.push(`<rect x="${rx + i * 10}" y="${ry}" width="10" height="3.2" fill="${i % 2 === 0 ? '#000' : '#fff'}" stroke="#000" stroke-width="0.28"/>`);
     }
