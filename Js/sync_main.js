@@ -486,6 +486,8 @@ function applyRoleAndDeviceUI() {
   if ($('room-dev-disp')) $('room-dev-disp').textContent = `${STATE.deviceName} (${devTxt})`;
   if ($('badge-room')) $('badge-room').textContent = `${STATE.roomCode} • ${viewer ? STATE.deviceName : 'Host'}`;
 
+  VoiceAI.ensureMounted();
+
   if (viewer) {
     STATE.gesturesOn = false; STATE.arScreenOn = false; STATE.simDragMode = 'orbit';
     VoiceAI.stop();
@@ -593,7 +595,6 @@ function applyRemoteRoomData(d, { silentBoardToast = false } = {}) {
       syncSlidersFromSelected();
     }
   }
-  // Host -> Viewer live 3D Floating Voice Chat sync (Viewers are read-only)
   if (!isHost() && d.voiceHud) {
     try {
       const vh = typeof d.voiceHud === 'string' ? JSON.parse(d.voiceHud) : d.voiceHud;
@@ -618,7 +619,6 @@ function syncRoomState() {
   }, 65);
 }
 
-// Lightweight Host -> Viewer 3D Voice Chat Broadcast (throttled ~380ms for interim speech, immediate for final/greeting)
 function flushVoiceHudPayload() {
   if (!isHost() || !STATE.roomCode || !pendingVoiceHud) return;
   const vh = pendingVoiceHud;
@@ -637,10 +637,10 @@ function syncVoiceHud(hudPayload, { immediate = false } = {}) {
   pendingVoiceHud = hudPayload;
   clearTimeout(voiceHudTimer);
   const elapsed = performance.now() - lastVoiceHudSentTs;
-  if (immediate || elapsed >= 380) {
+  if (immediate || elapsed >= 450) {
     flushVoiceHudPayload();
   } else {
-    voiceHudTimer = setTimeout(flushVoiceHudPayload, Math.max(60, 380 - elapsed));
+    voiceHudTimer = setTimeout(flushVoiceHudPayload, Math.max(80, 450 - elapsed));
   }
 }
 
@@ -1246,11 +1246,10 @@ bind('btn-gaze-dwell', 'click', () => {
 });
 
 /* =========================================================================
-   4. SHARED SCENE OBJECT STEPPER + 3D FLOATING VOICE CHAT + RENDER LOOP
+   4. SHARED SCENE OBJECT STEPPER + ISOLATED 3D FLOATING VOICE CHAT + LOOP
    ========================================================================= */
 const lerpDeg = (cur, tgt, k) => cur + (((tgt - cur + 540) % 360) - 180) * k;
 
-// Runs every frame in 3D, AR, VR, iOS Spatial XR, AND Android ARCore XR!
 function stepSceneObjects(dt, now) {
   let selRt = null;
   for (const o of STATE.objects) {
@@ -1279,10 +1278,9 @@ function stepSceneObjects(dt, now) {
     selectionRing.scale.setScalar(clamp(selRt.disp.sc, 0.5, 2.0) * (1 + Math.sin(now * 0.006) * 0.06));
   }
 
-  // Smoothly update the peripheral Transparent 3D Floating Voice Chat across ALL modes (3D/AR/VR/XR)
-  try {
-    VoiceAI.update3DChat?.(dt, now);
-  } catch (_) {}
+  if (VoiceAI.is3DChatActive?.()) {
+    try { VoiceAI.update3DChat(dt, now); } catch (_) {}
+  }
 }
 
 let frameIdx = 0, lastT = performance.now(), fpsN = 0, fpsLast = performance.now();
