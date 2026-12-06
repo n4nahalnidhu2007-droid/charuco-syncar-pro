@@ -9,7 +9,7 @@ import {
   parseText3D, addSceneObject, reconcileSceneObjects,
   renderObjList, syncSlidersFromSelected,
   pushUndoSnapshot, undoSceneAction, resetAllSceneObjects,
-  bakeAutoSpinIfNeeded, localBlobCache, isIOSSpatialActive
+  bakeAutoSpinIfNeeded, localBlobCache, isIOSSpatialActive, exportSelectedObjectSTL
 } from './scene3d.js';
 import { SpatialOS, toggleARScreen } from './spatial_ai.js';
 import { DepthOcclusion } from './depth_occlusion.js';
@@ -537,6 +537,7 @@ function parseSingleLocalClause(rawClause) {
   }
 
   if (/\b(undo|go back|revert|take that back|undo last)\b/.test(core)) return { type: 'undo' };
+  if (/\b(export stl|download stl|save stl|3d print|print file)\b/.test(core)) return { type: 'export_stl' };
   if (/\b(reset all|tidy all|clean up|reset scene|reset everything)\b/.test(core)) return { type: 'reset_all' };
   if (/\b(reset object|reset selected|reset position|reset it|reset)\b/.test(core) && !/\bpanel\b/.test(core)) return { type: 'reset_obj', target: inlineTarget };
 
@@ -784,6 +785,29 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
     }
 
     if (a.type === 'undo') { undoSceneAction(); summaries.push('Undid last change'); continue; }
+    if (a.type === 'export_stl') {
+      exportSelectedObjectSTL();
+      summaries.push('Exporting STL (1:1 mm)');
+      continue;
+    }
+    if (a.type === 'cad') {
+      const coords = computePlacementSlotCoords(a.slot);
+      const overrides = {
+        kind: 'cad',
+        modelId: 'cad_part',
+        name: (a.name || 'CAD Part').slice(0, 22),
+        color: a.color || '#22d3ee',
+        sc: clamp(Number(a.sc) || 1.0, 0.3, 2.5),
+        wf: Boolean(a.wf),
+        spin: false,
+        spec: { ops: Array.isArray(a.ops) ? a.ops : [], mat: a.mat || 'matte', color: a.color || '#22d3ee' }
+      };
+      if (coords) { overrides.px = coords.px; overrides.pz = coords.pz; }
+      addSceneObject(overrides, false);
+      summaries.push(`Built CAD: ${overrides.name}`);
+      continue;
+    }
+
     if (a.type === 'reset_all') { resetAllSceneObjects(); summaries.push('Reset all objects'); continue; }
     if (a.type === 'panel') {
       if (a.action === 'open' && !STATE.arScreenOn) toggleARScreen();
@@ -1012,6 +1036,8 @@ Action types:
 - select: {"type":"select","target":"Gyro-Core"} or {"type":"select_cycle","dir":1}
 - move: {"type":"move","target":"optional name","rightMm":40,"fwdMm":0,"upMm":0} OR {"type":"move","target":"optional","slot":"left|right|front|back|center"}
 - delete: {"type":"delete","target":"optional name (omit to delete selected)"} OR {"type":"clear_all"}
+- build CAD part (functional parts with holes/slots/cutouts in mm): {"type":"cad","name":"Phone Stand","color":"#38bdf8","mat":"matte|metal|glass","slot":"auto|center|left|right","ops":[{"op":"base","shape":"box|cylinder|sphere|cone|wedge","size":[w,h,d],"pos":[x,y,z],"rot":[rx,ry,rz]},{"op":"add|cut|intersect","shape":"...","size":[w,h,d],"pos":[x,y,z],"rot":[rx,ry,rz]}]}
+- export STL for 3D printing: {"type":"export_stl"}
 - object: move_center, scale(mode:"mult|abs",value,target), rotate(rx,ry,rz,target), spin(value,target), explode(value:0|1,target), wireframe(value,target), color(hex,word,target), visibility(value,target), duplicate(target), undo, reset_obj(target), reset_all
 - app: panel(action:"open|close|recenter|next|prev|keyboard"), mode(value:"sim|ar|vr|xr"), sim_drag(value:"orbit|edit"), tool(name:"gestures|ai_depth|flip_cam|qr",value:true|false), tool(name:"inferno",value:"off|pip|split|overlay"), overlay(value), gravity(value), board(preset:"tab|a4|a3|table|fullscreen_open|fullscreen_close").`;
 
@@ -1069,7 +1095,7 @@ async function callGeminiInteractive(userMessage, apiKey, historyTurns = [], { t
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
     const attemptCall = async (useMinimalThinking) => {
-      const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: 200 };
+      const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: 650 };
       if (useMinimalThinking) generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
       return fetch(url, {
         method: 'POST',
@@ -1778,6 +1804,8 @@ export const VoiceAI = (() => {
         </div>
         <div id="ai-chat-log" class="ai-chat-log no-scroll"></div>
         <div class="ai-sugg-row no-scroll">
+          <button type="button" class="ai-sugg-btn" data-prompt="Model a phone stand with a slot and cable hole">+ CAD Phone Stand</button>
+          <button type="button" class="ai-sugg-btn" data-prompt="Export STL">Export STL</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Add a gold rocket on the left">+ Gold Rocket</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Move rocket right">Move Rocket Right</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Select gyro core">Select Gyro</button>
