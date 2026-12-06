@@ -10,8 +10,8 @@ import {
 import { DepthOcclusion } from './depth_occlusion.js';
 import { AIDepthEngine } from './ai_depth.js';
 
-// Guard against Three.js r170 WebXRManager calling XRWebGLBinding.getDepthInformation()
-// on a 'cpu-optimized' ARCore depth session (which causes Chrome InvalidStateError).
+const XR_TARGET_SAMPLES = 8; // 8-sample trimmed-median precision lock
+
 function installXRDepthBindingGuard() {
   if (typeof window === 'undefined' || !window.XRWebGLBinding) return;
   const proto = window.XRWebGLBinding.prototype;
@@ -28,7 +28,51 @@ function installXRDepthBindingGuard() {
   proto.__syncarDepthGuarded = true;
 }
 
-// Minimal WebGL2 GPU Downscale Blitter for WebXR camera-access textures
+// Compute trimmed median position + weighted average quaternion from collected board samples
+function computeTrimmedMedianPose(samples) {
+  const n = samples.length;
+  if (!n) return null;
+  if (n === 1) return { pos: samples[0].pos.clone(), quat: samples[0].quat.clone() };
+
+  const trim = n >= 7 ? 2 : (n >= 5 ? 1 : 0);
+  const trimMean = (vals) => {
+    vals.sort((a, b) => a - b);
+    const start = trim;
+    const end = Math.max(start + 1, vals.length - trim);
+    let sum = 0;
+    for (let i = start; i < end; i++) sum += vals[i];
+    return sum / (end - start);
+  };
+
+  const pos = new THREE.Vector3(
+    trimMean(samples.map((s) => s.pos.x)),
+    trimMean(samples.map((s) => s.pos.y)),
+    trimMean(samples.map((s) => s.pos.z))
+  );
+
+  // Average quaternions of inlier samples closest to the trimmed-median position
+  const ranked = samples
+    .map((s) => ({ s, d: s.pos.distanceTo(pos) }))
+    .sort((a, b) => a.d - b.d);
+  const keepCount = Math.max(1, n - trim * 2);
+  const refQ = ranked[0].s.quat;
+
+  let qx = 0, qy = 0, qz = 0, qw = 0, wSum = 0;
+  for (let i = 0; i < keepCount; i++) {
+    const item = ranked[i].s;
+    const q = item.quat;
+    const sign = refQ.dot(q) < 0 ? -1 : 1;
+    const w = Math.max(1, item.markers || 1);
+    qx += q.x * sign * w;
+    qy += q.y * sign * w;
+    qz += q.z * sign * w;
+    qw += q.w * sign * w;
+    wSum += w;
+  }
+  const quat = new THREE.Quaternion(qx / wSum, qy / wSum, qz / wSum, qw / wSum).normalize();
+  return { pos, quat };
+}
+
 class XRCameraBlitter {
   constructor() {
     this.gl = null;
@@ -175,11 +219,12 @@ export const WebXRStudio = (() => {
   let placedOnce = false;
   let lastXrTime = 0;
 
-  // ChArUco-in-ARCore SLAM anchoring state
+  // Layer 5: 8-Sample Trimmed-Median ChArUco-to-ARCore SLAM Anchoring
   const camBlitter = new XRCameraBlitter();
   let scanningBoard = true;
   let boardLocked = false;
-  let boardHitsCount = 0;
+  let boardSamples = [];
+  let boardScanStartTs = 0;
   let boardMarkerCount = 0;
   let lastBoardScanTs = 0;
   let flipScanY = false;
@@ -197,7 +242,6 @@ export const WebXRStudio = (() => {
   const _gravAlign = new THREE.Quaternion();
   const _worldUp = new THREE.Vector3(0, 1, 0);
 
-  // 3D Hit-Test Surface Reticle
   const reticle = new THREE.Group();
   reticle.matrixAutoUpdate = false;
   reticle.visible = false;
@@ -212,7 +256,6 @@ export const WebXRStudio = (() => {
   reticle.add(ringMesh, dotMesh);
   scene.add(reticle);
 
-  // Floating WebXR Action Bar (inside DOM Overlay)
   let xrBar = null;
   let xrStatusTxt = null;
   let btnXrBoard = null;
@@ -257,7 +300,6 @@ export const WebXRStudio = (() => {
     btnXrBoard = $('btn-xr-board');
     btnXrDepthVis = $('btn-xr-depthvis');
 
-    // Guard all HUD panels & AR touch bar from firing accidental WebXR select taps
     ['top-hud', 'bottom-drawer', 'xr-action-bar', 'ar-touch-bar'].forEach((id) => {
       const el = $(id);
       if (el) el.addEventListener('beforexrselect', (ev) => ev.preventDefault());
@@ -294,7 +336,7 @@ export const WebXRStudio = (() => {
       if (boardLocked && !scanningBoard) {
         xrStatusTxt.textContent = `Board Locked (${boardMarkerCount}) • ${depthLabel}`;
       } else if (boardLocked && scanningBoard) {
-        xrStatusTxt.textContent = `Refining Board (${boardHitsCount}/5)…`;
+        xrStatusTxt.textContent = `Calibrating Board (${boardSamples.length}/${XR_TARGET_SAMPLES})…`;
       } else if (scanningBoard && hasCameraAccess) {
         xrStatusTxt.textContent = reticle.visible
           ? 'Point at ChArUco Board (or tap Place)'
@@ -351,11 +393,12 @@ export const WebXRStudio = (() => {
     }
     scanningBoard = true;
     boardLocked = false;
-    boardHitsCount = 0;
+    boardSamples = [];
+    boardScanStartTs = performance.now();
     setPlacingFlag(true);
     updateToolbarUI();
     notify();
-    toast('Point camera at your ChArUco board to auto-lock in ARCore!', 'info');
+    toast('Hold steady over ChArUco board for 8-sample precision lock!', 'info');
   }
 
   function lockPlacementNow() {
@@ -379,6 +422,7 @@ export const WebXRStudio = (() => {
     placedOnce = true;
     scanningBoard = false;
     boardLocked = false;
+    boardSamples = [];
     reticle.visible = false;
     setPlacingFlag(false);
     updateToolbarUI();
@@ -390,7 +434,8 @@ export const WebXRStudio = (() => {
     if (!active) return;
     scanningBoard = hasCameraAccess;
     boardLocked = false;
-    boardHitsCount = 0;
+    boardSamples = [];
+    boardScanStartTs = performance.now();
     setPlacingFlag(true);
     updateToolbarUI();
     notify();
@@ -400,7 +445,8 @@ export const WebXRStudio = (() => {
   function tryScanCharucoInXR(view, now) {
     if (!scanningBoard || !glBinding || !view?.camera) return;
     if (typeof glBinding.getCameraImage !== 'function') return;
-    if (now - lastBoardScanTs < 240) return;
+    // Fast ~7.5 Hz sampling during brief 8-sample calibration, then 0 Hz once locked!
+    if (now - lastBoardScanTs < 135) return;
     lastBoardScanTs = now;
 
     let camTex = null;
@@ -452,8 +498,9 @@ export const WebXRStudio = (() => {
 
     flipLocked = true;
     flipMissStreak = 0;
-    boardMarkerCount = res.detected.length;
-    STATE.markerCount = boardMarkerCount;
+    const mCount = res.detected.length;
+    boardMarkerCount = mCount;
+    STATE.markerCount = mCount;
 
     const qCamBoard = res.pose.quaternion.clone();
     const pCamBoard = res.pose.position.clone();
@@ -468,12 +515,15 @@ export const WebXRStudio = (() => {
     _mWorldBoard.multiplyMatrices(_mWorldCam, _mCamBoard);
     _mWorldBoard.decompose(_wPos, _wQuat, _wScale);
 
+    // Snap flat tabletop boards cleanly to ARCore's hardware gravity +Y axis
     _upVec.set(0, 1, 0).applyQuaternion(_wQuat).normalize();
     if (_upVec.y > 0.72) {
       _gravAlign.setFromUnitVectors(_upVec, _worldUp);
       _wQuat.premultiply(_gravAlign).normalize();
     }
 
+    // Prefer multi-marker frames (>= 2 markers) for the 8-sample precision lock
+    const allowSingleFallback = (now - boardScanStartTs) > 2200;
     if (!boardLocked) {
       anchorGroup.position.copy(_wPos);
       anchorGroup.quaternion.copy(_wQuat);
@@ -482,26 +532,46 @@ export const WebXRStudio = (() => {
       boardLocked = true;
       placedOnce = true;
       reticle.visible = false;
-      boardHitsCount = 1;
+      boardSamples = [{ pos: _wPos.clone(), quat: _wQuat.clone(), markers: mCount }];
       setPlacingFlag(false);
       updateToolbarUI();
       notify();
-      toast(`ChArUco Board Locked in ARCore (${boardMarkerCount} markers)!`, 'ok');
+      return;
+    }
+
+    if (mCount < 2 && !allowSingleFallback) return;
+
+    // Reject wild single-frame PnP outliers before storing sample
+    const curMed = computeTrimmedMedianPose(boardSamples);
+    if (curMed && curMed.pos.distanceTo(_wPos) > 0.14 && boardSamples.length >= 2) {
+      return;
+    }
+
+    boardSamples.push({ pos: _wPos.clone(), quat: _wQuat.clone(), markers: mCount });
+    const refined = computeTrimmedMedianPose(boardSamples);
+    if (refined) {
+      // Re-verify gravity level on final averaged quaternion
+      _upVec.set(0, 1, 0).applyQuaternion(refined.quat).normalize();
+      if (_upVec.y > 0.72) {
+        _gravAlign.setFromUnitVectors(_upVec, _worldUp);
+        refined.quat.premultiply(_gravAlign).normalize();
+      }
+      anchorGroup.position.lerp(refined.pos, 0.55);
+      anchorGroup.quaternion.slerp(refined.quat, 0.55).normalize();
+    }
+
+    if (boardSamples.length >= XR_TARGET_SAMPLES) {
+      if (refined) {
+        anchorGroup.position.copy(refined.pos);
+        anchorGroup.quaternion.copy(refined.quat);
+      }
+      scanningBoard = false;
+      alignmentGroup.visible = false;
+      updateToolbarUI();
+      notify();
+      toast(`Board locked (${XR_TARGET_SAMPLES}-sample precision) — rock-solid 6-DoF SLAM!`, 'ok');
     } else {
-      const distJump = anchorGroup.position.distanceTo(_wPos);
-      if (distJump < 0.16) {
-        const a = res.detected.length >= 2 ? 0.35 : 0.2;
-        anchorGroup.position.lerp(_wPos, a);
-        anchorGroup.quaternion.slerp(_wQuat, a);
-        boardHitsCount++;
-      }
-      if (boardHitsCount >= 5) {
-        scanningBoard = false;
-        alignmentGroup.visible = false;
-        updateToolbarUI();
-        notify();
-        toast('Board anchor settled — touch holograms to spin, slide & scale!', 'ok');
-      }
+      updateToolbarUI();
     }
   }
 
@@ -560,7 +630,8 @@ export const WebXRStudio = (() => {
     hasLiveDepth = false;
     hasDepthFeature = session.depthUsage === 'cpu-optimized';
     boardLocked = false;
-    boardHitsCount = 0;
+    boardSamples = [];
+    boardScanStartTs = performance.now();
     boardMarkerCount = 0;
     lastBoardScanTs = 0;
     flipMissStreak = 0;
@@ -711,7 +782,7 @@ export const WebXRStudio = (() => {
       } catch (_) {}
 
       const xrCam = renderer.xr.getCamera();
-      const viewCam = (xrCam && xrCam.cameras && xrCam.cameras[0]) ? xrCam.cameras[0] : camera;
+      const viewCam = (xrCam && xrCam.cameras && xrCam.cameras.length > 0) ? xrCam.cameras[0] : camera;
       DepthOcclusion.syncForWebXR(viewCam, camera);
 
       if (xrFrames % 12 === 0) updateToolbarUI();
@@ -720,7 +791,7 @@ export const WebXRStudio = (() => {
 
     toast(
       hasCameraAccess
-        ? 'ARCore XR Ready — point at your ChArUco board (or tap Place Here).'
+        ? 'ARCore XR Ready — hold over ChArUco board for 8-sample lock!'
         : 'ARCore XR Active — aim at table & tap Place Here.',
       'ok'
     );
@@ -738,6 +809,7 @@ export const WebXRStudio = (() => {
     hasCameraAccess = false;
     scanningBoard = false;
     boardLocked = false;
+    boardSamples = [];
     placingMode = false;
     STATE.xrPlacing = false;
     reticle.visible = false;
