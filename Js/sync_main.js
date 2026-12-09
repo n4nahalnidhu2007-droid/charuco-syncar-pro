@@ -1284,9 +1284,34 @@ function stepSceneObjects(dt, now) {
 }
 
 let frameIdx = 0, lastT = performance.now(), fpsN = 0, fpsLast = performance.now();
+let isTabHidden = typeof document !== 'undefined' && document.hidden;
+let rafId = null;
+
+function scheduleNextFrame() {
+  if (!isTabHidden && rafId === null) {
+    rafId = requestAnimationFrame(animate);
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  isTabHidden = document.hidden;
+  if (isTabHidden) {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  } else {
+    lastT = performance.now();
+    fpsN = 0;
+    fpsLast = lastT;
+    if (window.__APP_BOOTED__) scheduleNextFrame();
+  }
+});
 
 function animate(now) {
-  requestAnimationFrame(animate);
+  rafId = null;
+  if (isTabHidden) return;
+  scheduleNextFrame();
 
   if (WebXRStudio.isActive()) {
     lastT = now;
@@ -1437,7 +1462,7 @@ function bootApp() {
 
     window.__APP_BOOTED__ = true;
     $('boot-error-banner')?.classList.add('hidden');
-    requestAnimationFrame(animate);
+    scheduleNextFrame();
   } catch (err) {
     console.error('Boot error:', err);
     if (typeof window.showBootError === 'function') window.showBootError('Startup error: ' + err.message);
@@ -1446,6 +1471,7 @@ function bootApp() {
 
 if (document.readyState === 'complete') bootApp();
 else window.addEventListener('load', bootApp);
+
 /* =========================================================================
    WEBPAGE FULLSCREEN TOGGLE (HUD PILL + AUTO CANVAS RESIZE)
    ========================================================================= */
@@ -1493,4 +1519,3 @@ else window.addEventListener('load', bootApp);
   document.addEventListener('webkitfullscreenchange', syncFullscreenUI);
   hudRight.insertBefore(btn, document.getElementById('btn-tools-menu') || null);
 })();
-
