@@ -316,11 +316,22 @@ export async function exportSelectedObjectSTL() {
   return await exportObjectToSTL(rt?.pivot, sel.name);
 }
 
+const TEX_PROPS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'alphaMap', 'bumpMap'];
+
 export function dispose3D(grp) {
   if (!grp) return;
   grp.traverse((ch) => {
     if (ch.geometry) ch.geometry.dispose();
-    if (ch.material) (Array.isArray(ch.material) ? ch.material : [ch.material]).forEach((m) => m.dispose());
+    if (ch.material) {
+      const mats = Array.isArray(ch.material) ? ch.material : [ch.material];
+      for (const m of mats) {
+        if (!m) continue;
+        for (const prop of TEX_PROPS) {
+          if (m[prop] && typeof m[prop].dispose === 'function') m[prop].dispose();
+        }
+        m.dispose();
+      }
+    }
   });
 }
 
