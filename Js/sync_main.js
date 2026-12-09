@@ -818,6 +818,7 @@ function cleanupPresence() {
 
 async function leaveRoomToLobby() {
   VoiceAI.stop();
+  RoomMapper.setRelocalization(false);
   if (WebXRStudio.isActive()) {
     STATE.mode = 'sim';
     await WebXRStudio.stop();
@@ -1457,12 +1458,22 @@ function animate(now) {
           }
         }
 
+        // Boardless Viewer Visual Relocalization when ChArUco board is out of view
         if (now - STATE.lastLockTime > 320) {
+          RoomMapper.tickRelocalization(camVideo, now, (relocPose) => {
+            STATE.arLocked = true;
+            STATE.lastLockTime = performance.now();
+            applyPoseFusion(relocPose.position, relocPose.quaternion);
+            recordIOSGyroAnchor(STATE.smoothPos, STATE.smoothQuat);
+            anchorGroup.position.copy(STATE.smoothPos);
+            anchorGroup.quaternion.copy(STATE.smoothQuat);
+          });
+
           if (isIOSSpatialActive() && applyIOSGyroHold()) {
             STATE.arLocked = false;
             anchorGroup.position.copy(STATE.smoothPos);
             anchorGroup.quaternion.copy(STATE.smoothQuat);
-          } else {
+          } else if (!RoomMapper.isRelocLocked()) {
             STATE.arLocked = false; STATE.hasSmoothPose = false;
           }
         }
