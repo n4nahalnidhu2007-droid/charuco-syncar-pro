@@ -1,1683 +1,1552 @@
-import * as THREE from 'three';
 import {
-  $, clamp, wrapDeg, toast,
-  STATE, isHost, isARTrackingMode, getSelectedObj, highlightGestureCard, hooks
+  $, bind, clamp, uidGen, toast, copyText, escapeHtml, detectFriendlyDeviceName,
+  COLORS, DEV_LABELS, DEV_ICONS, MODE_NAMES, MAX_OBJECTS, MAX_SYNC_BYTES,
+  STATE, isHost, canUseVR, isARTrackingMode, getSelectedObj, hooks
 } from './state.js';
 import {
-  glCanvas, ovCanvas, ovCtx, camVideo, renderer, scene, camera, anchorGroup,
-  handOcclGroup, handJointMeshes,
-  parseText3D, addSceneObject, syncSlidersFromSelected,
-  ensureCameraRunning, stopCameraStream, applySimCameraPip,
-  rotateObjectCameraRelative, bakeAutoSpinIfNeeded, updateEditHintPill
+  masterBoardCanvas, generateCharucoSVG, refreshFullscreenSVG,
+  printExactBoard, tracker, applyBoardConfig
+} from './charuco.js';
+import {
+  stereoVidCanvas, stereoVidCtx, camVideo, renderer, scene, camera, stereoCam, controls,
+  anchorGroup, selectionRing, handJointMat,
+  isIOSDevice, isIOSSpatialActive, startIOSSpatialXR, stopIOSSpatialXR,
+  resetIOSGyroHold, recordIOSGyroAnchor, applyIOSGyroHold, getIOSGyroHoldStatus,
+  launchAppleQuickLookUSDZ,
+  parseText3D, localBlobCache, objectRuntimes,
+  reconcileSceneObjects, addSceneObject, renderObjList, syncSlidersFromSelected,
+  updateModeButtons, updateVisibilityGate, drawCoverStereoEye,
+  startARCam, startVRMode, switchToSim, setSimOrbit, setSimEdit, flipCam, toggleOverlay,
+  updateCameraProjection, onResize,
+  toggleGravity, applyPoseFusion, rebuildAnchorDots, renderRadarSVG, captureScanSector
 } from './scene3d.js';
+import {
+  SpatialOS, updateGazeDotsUI, toggleARScreen,
+  handEngine, updateHandAIUI, toggleGestures, drawOverlay2D
+} from './spatial_ai.js';
+import { DepthOcclusion } from './depth_occlusion.js';
+import { AIDepthEngine } from './ai_depth.js';
+import { WebXRStudio } from './webxr.js';
+import { VoiceAI } from './voice_ai.js';
 
-const PAGE_TITLES = ['Controls', 'Quick Spawn', '3D Keyboard'];
+MODE_NAMES.xr = 'ARCore XR';
+MODE_NAMES.ios_xr = 'Spatial XR';
+
+function setBtnLabel(el, text) {
+  if (!el) return;
+  const lbl = el.querySelector('.lbl');
+  if (lbl) lbl.textContent = text;
+  else el.textContent = text;
+}
+
+function updateToolsIndicator() {
+  const dot = $('tools-active-dot');
+  if (!dot) return;
+  const anyActive = Boolean(
+    AIDepthEngine.isEnabled() ||
+    AIDepthEngine.isLoading() ||
+    STATE.gesturesOn ||
+    STATE.arScreenOn ||
+    STATE.gravityOn
+  );
+  dot.classList.toggle('hidden', !anyActive);
+}
 
 /* =========================================================================
-   APPROVED TIMINGS, ZERO-PHANTOM-CLICK THRESHOLDS & GLASS DEFAULTS
+   0. SAVED PREFERENCES, TAB IDENTITY & LAST-ROOM MEMORY (LOCALSTORAGE)
    ========================================================================= */
-const NO_HAND_WATCHDOG_MS    = 120;
-const GESTURE_STABILITY_MS   = 180;
-const MODE_SWITCH_LOCKOUT_MS = 1000;
+const PREFS_KEY = 'charuco_syncar_prefs_v1';
+const LAST_ROOM_KEY = 'charuco_syncar_last_room_v1';
+const TAB_DEVID_KEY = 'charuco_syncar_tab_devid_v1';
+const LAST_ROOM_TTL_MS = 24 * 60 * 60 * 1000;
 
-const THUMBS_UP_HOLD_MS      = 1000;  // 1.00s 👍 Thumbs Up -> Start Host AI Voice + Greeting!
-const THUMBS_UP_COOLDOWN_MS  = 4000;  // 4.00s re-trigger lockout so it never spams
-const SUMMON_HOLD_MS         = 1400;  // 1.40s Open Palm -> Enter PANEL HANDS / Summon Panel
-const PARK_HOLD_MS           = 900;   // 0.90s Peace -> Park Panel in space & return to OBJECT HANDS
-const CLOSE_HOLD_MS          = 1100;  // 1.10s Fist -> Hide Panel & return to OBJECT HANDS
-const HOLD_GRACE_MS          = 220;
-
-const BTN_CLICK_HOLD_MS      = 800;
-const BTN_CLICK_GRACE_MS     = 110;
-const BTN_GLOBAL_COOLDOWN_MS = 850;
-
-const OPACITY_PRESETS        = [0.50, 0.62, 0.78];
-
-let activeHandMode = 'OBJECT';
-
-// Lightweight Procedural Web Audio Glass Tick + Android Haptic Pulse
-let audioCtx = null;
-function playGlassClickFeedback(pitch = 940) {
+function readJSONStorage(store, key) {
   try {
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      navigator.vibrate(16);
+    const raw = store.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeJSONStorage(store, key, val) {
+  try {
+    if (val === null) store.removeItem(key);
+    else store.setItem(key, JSON.stringify(val));
+  } catch (_) {}
+}
+
+function detectDefaultViewerDevice() {
+  const ua = navigator.userAgent || '';
+  if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1) || (/Android/i.test(ua) && !/Mobile/i.test(ua))) {
+    return 'tablet';
+  }
+  if (/iPhone|iPod|Android|Mobile/i.test(ua)) return 'phone';
+  return 'laptop';
+}
+
+function initTabDeviceId() {
+  try {
+    const existing = sessionStorage.getItem(TAB_DEVID_KEY);
+    if (existing && existing.length >= 6) {
+      STATE.deviceId = existing;
+    } else {
+      sessionStorage.setItem(TAB_DEVID_KEY, STATE.deviceId);
     }
   } catch (_) {}
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    if (!audioCtx) audioCtx = new Ctx();
-    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-    const now = audioCtx.currentTime;
-    const osc = audioCtx.createOscillator();
-    const gain = audioCtx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(pitch, now);
-    osc.frequency.exponentialRampToValueAtTime(pitch * 1.45, now + 0.036);
-    gain.gain.setValueAtTime(0.05, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.start(now);
-    osc.stop(now + 0.06);
-  } catch (_) {}
 }
 
-function getActiveRenderCam() {
-  if (renderer?.xr?.isPresenting) {
-    const xrCam = renderer.xr.getCamera();
-    return (xrCam && xrCam.cameras && xrCam.cameras.length > 0) ? xrCam.cameras[0] : xrCam;
-  }
-  return camera;
+function setTabDeviceId(devId) {
+  if (!devId) return;
+  STATE.deviceId = devId;
+  try { sessionStorage.setItem(TAB_DEVID_KEY, devId); } catch (_) {}
+  if ($('lobby-dev-id-tag')) $('lobby-dev-id-tag').textContent = `ID: ${STATE.deviceId.slice(-6).toUpperCase()}`;
 }
 
-/* =========================================================================
-   1. WORLD-LOCKED, STRICT 90° VERTICAL FROSTED GLASS AR PANEL
-   ========================================================================= */
-export const SpatialOS = (() => {
-  const root = new THREE.Group();
-  root.visible = false;
-
-  let currentParent = anchorGroup;
-  currentParent.add(root);
-
-  const panelGroup = new THREE.Group();
-  root.add(panelGroup);
-
-  const PANEL_W = 0.28;
-  const PANEL_H = 0.182;
-  const BAR_W = 0.275;
-  const BAR_H = 0.038;
-  const BAR_GAP = 0.011;
-  const BAR_OFFSET_Y = -(PANEL_H * 0.5 + BAR_H * 0.5 + BAR_GAP);
-  const GROUND_CLEARANCE = 0.04;
-  const DEFAULT_CENTER_Y = GROUND_CLEARANCE + BAR_H + BAR_GAP + PANEL_H * 0.5;
-
-  const targetPos = new THREE.Vector3(0, DEFAULT_CENTER_Y, -0.18);
-  let targetYaw = 0;
-  const targetQuat = new THREE.Quaternion();
-  let targetScale = 1.0;
-  let placedParentType = null;
-
-  const cv = document.createElement('canvas');
-  cv.width = 640;
-  cv.height = 416;
-  const ctx = cv.getContext('2d');
-  const tex = new THREE.CanvasTexture(cv);
-  tex.colorSpace = THREE.SRGBColorSpace;
-
-  const mainMat = new THREE.MeshBasicMaterial({
-    map: tex, transparent: true, depthWrite: false, depthTest: true, side: THREE.FrontSide
+function selectViewerDeviceTile(devType) {
+  const target = devType || 'phone';
+  window.SELECTED_VIEWER_DEVICE = target;
+  STATE.viewerDevice = target;
+  document.querySelectorAll('#lobby-dev-grid .dev-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.dev === target);
   });
-  const mainMesh = new THREE.Mesh(new THREE.PlaneGeometry(PANEL_W, PANEL_H), mainMat);
-  mainMesh.renderOrder = 20;
-  mainMesh.userData.surface = 'main';
-  panelGroup.add(mainMesh);
+}
 
-  const backMat = new THREE.MeshBasicMaterial({
-    color: 0x0b1324, transparent: true, opacity: 0.46, depthWrite: false, depthTest: true, side: THREE.BackSide
-  });
-  const backMesh = new THREE.Mesh(new THREE.PlaneGeometry(PANEL_W, PANEL_H), backMat);
-  backMesh.position.z = -0.002;
-  backMesh.renderOrder = 19;
-  panelGroup.add(backMesh);
-
-  const popMat = new THREE.MeshBasicMaterial({
-    color: 0x22d3ee, transparent: true, opacity: 0.16, depthWrite: false, depthTest: true
-  });
-  const hoverPopMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.04), popMat);
-  hoverPopMesh.visible = false;
-  hoverPopMesh.renderOrder = 21;
-  panelGroup.add(hoverPopMesh);
-  let currentPopZ = 0;
-  let targetPopZ = 0;
-
-  const barCv = document.createElement('canvas');
-  barCv.width = 640;
-  barCv.height = 88;
-  const barCtx = barCv.getContext('2d');
-  const barTex = new THREE.CanvasTexture(barCv);
-  barTex.colorSpace = THREE.SRGBColorSpace;
-
-  const barMat = new THREE.MeshBasicMaterial({
-    map: barTex, transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide
-  });
-  const barMesh = new THREE.Mesh(new THREE.PlaneGeometry(BAR_W, BAR_H), barMat);
-  barMesh.position.set(0, BAR_OFFSET_Y, 0.002);
-  barMesh.renderOrder = 21;
-  barMesh.userData.surface = 'bar';
-  panelGroup.add(barMesh);
-
-  const stemMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.42, depthWrite: false });
-  const anchorStem = new THREE.Mesh(new THREE.CylinderGeometry(0.0014, 0.0014, GROUND_CLEARANCE, 8), stemMat);
-  anchorStem.position.set(0, BAR_OFFSET_Y - BAR_H * 0.5 - GROUND_CLEARANCE * 0.5, 0);
-  anchorStem.renderOrder = 18;
-  panelGroup.add(anchorStem);
-
-  const footMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false });
-  const anchorFoot = new THREE.Mesh(new THREE.RingGeometry(0.008, 0.014, 28).rotateX(-Math.PI / 2), footMat);
-  anchorFoot.position.set(0, BAR_OFFSET_Y - BAR_H * 0.5 - GROUND_CLEARANCE + 0.0008, 0);
-  anchorFoot.renderOrder = 18;
-  panelGroup.add(anchorFoot);
-
-  const raycaster = new THREE.Raycaster();
-  const ptrNdc = new THREE.Vector2();
-
-  let mainButtons = [];
-  let barButtons = [];
-  const titlebarRect = { x: 16, y: 12, w: 452, h: 58 };
-
-  let opacityIdx = 1;
-  let moveMode = false;
-
-  let hoveredBtn = null;
-  let hoveringTitlebar = false;
-  let holdBtnId = null;
-  let holdElapsedMs = 0;
-  let lastHoldTickTs = 0;
-  let hoverMissSince = 0;
-  let latchedBtnId = null;
-  let globalCooldownUntil = 0;
-  let flashBtnId = null;
-  let flashUntil = 0;
-
-  const cursor = {
-    visible: false, surface: 'main', x: 320, y: 208, tx: 320, ty: 208,
-    dragging: false, pointingActive: false, lastValidHandTs: 0, lastDrawTs: 0, dirty: true
+function saveUserPrefs(partial = {}) {
+  const prev = readJSONStorage(localStorage, PREFS_KEY) || {};
+  const next = {
+    ...prev,
+    deviceName: STATE.deviceName,
+    viewerDevice: window.SELECTED_VIEWER_DEVICE || STATE.viewerDevice || 'phone',
+    fovDeg: STATE.fovDeg,
+    ipdMm: STATE.ipdMm,
+    depthBiasCm: DepthOcclusion.getBiasCm(),
+    depthScale: AIDepthEngine.getManualScale(),
+    ...partial
   };
-
-  let touchDown = null;
-  let touchDragPanel = false;
-  let touchLastXY = { x: 0, y: 0 };
-
-  const _upY = new THREE.Vector3(0, 1, 0);
-  const _camPosW = new THREE.Vector3();
-  const _camQuatW = new THREE.Quaternion();
-  const _camLocal = new THREE.Vector3();
-  const _camFwdW = new THREE.Vector3();
-  const _camFwdLocal = new THREE.Vector3();
-  const _camRightW = new THREE.Vector3();
-  const _camUpW = new THREE.Vector3();
-  const _parentWorldQ = new THREE.Quaternion();
-  const _invParentQ = new THREE.Quaternion();
-  const _deltaW = new THREE.Vector3();
-  const _deltaLocal = new THREE.Vector3();
-
-  let lastAnimTickTs = 0;
-
-  function getGlassAlpha() { return OPACITY_PRESETS[opacityIdx] || 0.62; }
-
-  function roundRect(c, x, y, w, h, r) {
-    c.beginPath();
-    c.moveTo(x + r, y); c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r);
-    c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-    c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r);
-    c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y); c.closePath();
-  }
-
-  function syncWorldParent() {
-    const isXR = STATE.mode === 'xr';
-    const desiredParent = isXR ? scene : anchorGroup;
-    const desiredType = isXR ? 'xr' : 'anchor';
-    if (desiredParent !== currentParent) {
-      currentParent.remove(root);
-      desiredParent.add(root);
-      currentParent = desiredParent;
-      if (placedParentType !== desiredType) placedParentType = null;
-    }
-    return desiredType;
-  }
-
-  function computeSafeViewingDistance(activeCam) {
-    const vFovRad = THREE.MathUtils.degToRad(clamp(activeCam?.fov || 60, 35, 90));
-    const aspect = clamp(activeCam?.aspect || (window.innerWidth / Math.max(1, window.innerHeight)), 0.42, 2.2);
-    const hFovRad = 2 * Math.atan(Math.tan(vFovRad * 0.5) * aspect);
-    const distByWidth = ((PANEL_W * targetScale) / 0.58) / Math.max(0.25, 2 * Math.tan(hFovRad * 0.5));
-    return clamp(distByWidth, 0.78, 1.12);
-  }
-
-  function placeInFrontOfViewer(silent = false) {
-    const spaceType = syncWorldParent();
-    const activeCam = getActiveRenderCam();
-    activeCam.updateMatrixWorld(true);
-    currentParent.updateMatrixWorld(true);
-
-    activeCam.getWorldPosition(_camPosW);
-    activeCam.getWorldQuaternion(_camQuatW);
-    const safeDist = computeSafeViewingDistance(activeCam);
-
-    if (spaceType === 'xr') {
-      _camFwdW.set(0, 0, -1).applyQuaternion(_camQuatW);
-      _camFwdW.y = 0;
-      if (_camFwdW.lengthSq() < 1e-4) _camFwdW.set(0, 0, -1);
-      _camFwdW.normalize();
-
-      const groundY = anchorGroup.visible ? anchorGroup.position.y : (_camPosW.y - 0.34);
-      targetPos.set(
-        _camPosW.x + _camFwdW.x * safeDist,
-        groundY + DEFAULT_CENTER_Y * targetScale,
-        _camPosW.z + _camFwdW.z * safeDist
-      );
-      targetYaw = Math.atan2(_camPosW.x - targetPos.x, _camPosW.z - targetPos.z);
-    } else {
-      if (STATE.mode === 'sim') {
-        const backZ = -Math.max(0.14, (STATE.boardConfig.heightM || 0.21) * 0.58);
-        targetPos.set(0, DEFAULT_CENTER_Y * targetScale, backZ);
-        _camLocal.copy(_camPosW);
-        anchorGroup.worldToLocal(_camLocal);
-        targetYaw = Math.atan2(_camLocal.x - targetPos.x, _camLocal.z - targetPos.z);
-      } else if (!STATE.arLocked && !STATE.hasSmoothPose) {
-        const backZ = -Math.max(0.16, (STATE.boardConfig.heightM || 0.21) * 0.62);
-        targetPos.set(0, DEFAULT_CENTER_Y * targetScale, backZ);
-        targetYaw = 0;
-      } else {
-        _camLocal.copy(_camPosW);
-        anchorGroup.worldToLocal(_camLocal);
-
-        const panelY = DEFAULT_CENTER_Y * targetScale;
-        let dirX = _camLocal.x, dirZ = _camLocal.z;
-        const horizCamDist = Math.hypot(dirX, dirZ);
-
-        if (horizCamDist > 0.05) {
-          dirX /= horizCamDist; dirZ /= horizCamDist;
-        } else {
-          anchorGroup.getWorldQuaternion(_parentWorldQ);
-          _invParentQ.copy(_parentWorldQ).invert();
-          _camFwdW.set(0, 0, -1).applyQuaternion(_camQuatW);
-          _camFwdLocal.copy(_camFwdW).applyQuaternion(_invParentQ);
-          const fl = Math.hypot(_camFwdLocal.x, _camFwdLocal.z);
-          if (fl > 1e-3) { dirX = -_camFwdLocal.x / fl; dirZ = -_camFwdLocal.z / fl; }
-          else { dirX = 0; dirZ = 1; }
-        }
-
-        const dy = _camLocal.y - panelY;
-        const targetHoriz = Math.sqrt(Math.max(0.06, safeDist * safeDist - dy * dy));
-        const offsetBehind = clamp(targetHoriz - horizCamDist, 0.14, 0.52);
-
-        targetPos.set(-dirX * offsetBehind, panelY, -dirZ * offsetBehind);
-        targetYaw = Math.atan2(_camLocal.x - targetPos.x, _camLocal.z - targetPos.z);
-      }
-    }
-
-    targetQuat.setFromAxisAngle(_upY, targetYaw);
-    if (placedParentType !== spaceType) {
-      panelGroup.position.copy(targetPos);
-      panelGroup.quaternion.copy(targetQuat);
-    }
-    placedParentType = spaceType;
-    moveMode = false;
-    cursor.dirty = true;
-    if (!silent) toast('AR Panel placed vertically in 3D space', 'ok');
-  }
-
-  function movePanelInSpace(dxMeters, dyMeters, dzMeters = 0) {
-    syncWorldParent();
-    const activeCam = getActiveRenderCam();
-    activeCam.updateMatrixWorld(true);
-    currentParent.updateMatrixWorld(true);
-
-    activeCam.getWorldQuaternion(_camQuatW);
-    currentParent.getWorldQuaternion(_parentWorldQ);
-    _invParentQ.copy(_parentWorldQ).invert();
-
-    _camRightW.set(1, 0, 0).applyQuaternion(_camQuatW);
-    _camFwdW.set(0, 0, -1).applyQuaternion(_camQuatW);
-    _camUpW.set(0, 1, 0).applyQuaternion(_camQuatW);
-
-    _deltaW.set(0, 0, 0)
-      .addScaledVector(_camRightW, dxMeters)
-      .addScaledVector(_camUpW, dyMeters)
-      .addScaledVector(_camFwdW, dzMeters);
-
-    _deltaLocal.copy(_deltaW).applyQuaternion(_invParentQ);
-    targetPos.add(_deltaLocal);
-
-    const minY = (STATE.mode === 'xr')
-      ? ((anchorGroup.visible ? anchorGroup.position.y : -1.5) + (GROUND_CLEARANCE + BAR_H + BAR_GAP + PANEL_H * 0.5) * targetScale)
-      : (GROUND_CLEARANCE + BAR_H + BAR_GAP + PANEL_H * 0.5) * targetScale;
-    targetPos.y = Math.max(minY, targetPos.y);
-
-    activeCam.getWorldPosition(_camPosW);
-    _camLocal.copy(_camPosW);
-    currentParent.worldToLocal(_camLocal);
-    const fx = _camLocal.x - targetPos.x, fz = _camLocal.z - targetPos.z;
-    if (Math.hypot(fx, fz) > 0.08) {
-      targetYaw = Math.atan2(fx, fz);
-      targetQuat.setFromAxisAngle(_upY, targetYaw);
-    }
-
-    placedParentType = (STATE.mode === 'xr') ? 'xr' : 'anchor';
-    cursor.dirty = true;
-  }
-
-  function clearHoverAndCursor() {
-    const changed = cursor.visible || hoveredBtn !== null || holdElapsedMs > 0 || hoveringTitlebar;
-    cursor.visible = false;
-    cursor.pointingActive = false;
-    cursor.dragging = false;
-    hoveredBtn = null;
-    hoveringTitlebar = false;
-    holdBtnId = null;
-    holdElapsedMs = 0;
-    hoverMissSince = 0;
-    latchedBtnId = null;
-    if (changed) cursor.dirty = true;
-  }
-
-  function drawGlassButton(c, registry, b, surface, now) {
-    registry.push({ ...b, surface });
-    const isHov = hoveredBtn && hoveredBtn.id === b.id && hoveredBtn.surface === surface;
-    const isFlashing = flashBtnId === b.id && now < flashUntil;
-    const inCooldown = now < globalCooldownUntil;
-    const isLatched = latchedBtnId === b.id;
-    const holdProg = (isHov && holdBtnId === b.id && !inCooldown && !isLatched && cursor.pointingActive)
-      ? clamp(holdElapsedMs / BTN_CLICK_HOLD_MS, 0, 1)
-      : 0;
-
-    if (isFlashing) c.fillStyle = 'rgba(52, 211, 153, 0.94)';
-    else if (b.danger) c.fillStyle = isHov ? 'rgba(244, 63, 94, 0.88)' : 'rgba(136, 19, 55, 0.78)';
-    else if (b.primary || b.active) c.fillStyle = isHov ? 'rgba(34, 211, 238, 0.92)' : 'rgba(14, 116, 144, 0.86)';
-    else c.fillStyle = isHov ? 'rgba(30, 58, 84, 0.92)' : 'rgba(18, 28, 46, 0.84)';
-
-    roundRect(c, b.x, b.y, b.w, b.h, b.r || 14);
-    c.fill();
-
-    if (holdProg > 0.01) {
-      c.save();
-      roundRect(c, b.x, b.y, b.w, b.h, b.r || 14);
-      c.clip();
-      c.fillStyle = b.danger ? 'rgba(251, 113, 133, 0.55)' : 'rgba(34, 211, 238, 0.48)';
-      c.fillRect(b.x, b.y, b.w * holdProg, b.h);
-      c.fillStyle = '#34d399';
-      c.fillRect(b.x, b.y + b.h - 5, b.w * holdProg, 5);
-      c.restore();
-    }
-
-    c.strokeStyle = isFlashing ? '#a7f3d0' : isHov ? '#67e8f9' : (b.active ? 'rgba(52, 211, 153, 0.78)' : 'rgba(255, 255, 255, 0.22)');
-    c.lineWidth = (isHov || isFlashing) ? 3 : 1.6;
-    roundRect(c, b.x, b.y, b.w, b.h, b.r || 14);
-    c.stroke();
-
-    c.save();
-    c.globalAlpha = (inCooldown && !isFlashing) ? 0.52 : 0.98;
-    c.fillStyle = isFlashing ? '#04131c' : '#f8fafc';
-    c.font = `700 ${b.fs || 18}px Inter, sans-serif`;
-    c.textAlign = 'center';
-    c.textBaseline = 'middle';
-    c.fillText(b.label, b.x + b.w * 0.5, b.y + b.h * 0.5);
-    c.restore();
-  }
-
-  function drawCursorOnCanvas(c, now) {
-    if (!cursor.visible || !cursor.pointingActive) return;
-    const cx = cursor.x, cy = cursor.y;
-    const inCooldown = now < globalCooldownUntil;
-    const holdProg = (hoveredBtn && holdBtnId === hoveredBtn.id && !inCooldown && latchedBtnId !== hoveredBtn.id)
-      ? clamp(holdElapsedMs / BTN_CLICK_HOLD_MS, 0, 1)
-      : 0;
-
-    c.save();
-    const accent = inCooldown ? '#94a3b8' : (hoveredBtn ? '#67e8f9' : '#22d3ee');
-    const g = c.createRadialGradient(cx, cy, 3, cx, cy, 24);
-    g.addColorStop(0, inCooldown ? 'rgba(148,163,184,0.30)' : 'rgba(34,211,238,0.52)');
-    g.addColorStop(1, 'rgba(34,211,238,0)');
-    c.fillStyle = g;
-    c.beginPath(); c.arc(cx, cy, 24, 0, Math.PI * 2); c.fill();
-
-    c.beginPath(); c.arc(cx, cy, 14, 0, Math.PI * 2);
-    c.strokeStyle = 'rgba(255,255,255,0.68)'; c.lineWidth = 2; c.stroke();
-
-    if (holdProg > 0.02) {
-      c.beginPath();
-      c.arc(cx, cy, 14, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * holdProg);
-      c.strokeStyle = '#34d399'; c.lineWidth = 4.2; c.lineCap = 'round'; c.stroke();
-    }
-
-    c.beginPath(); c.arc(cx, cy, 5.5, 0, Math.PI * 2);
-    c.fillStyle = accent; c.fill();
-    c.strokeStyle = '#04131c'; c.lineWidth = 1.6; c.stroke();
-    c.restore();
-  }
-
-  function redraw(now = performance.now()) {
-    const glassA = getGlassAlpha();
-    const inCooldown = now < globalCooldownUntil;
-    const sel = getSelectedObj();
-    const isPanelHands = activeHandMode === 'PANEL';
-
-    mainButtons = [];
-    ctx.clearRect(0, 0, cv.width, cv.height);
-
-    ctx.fillStyle = `rgba(10, 16, 28, ${glassA.toFixed(2)})`;
-    roundRect(ctx, 4, 4, cv.width - 8, cv.height - 8, 24);
-    ctx.fill();
-
-    const sheen = ctx.createLinearGradient(0, 4, 0, 150);
-    sheen.addColorStop(0, 'rgba(255, 255, 255, 0.09)');
-    sheen.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
-    ctx.fillStyle = sheen;
-    roundRect(ctx, 4, 4, cv.width - 8, 146, 24);
-    ctx.fill();
-
-    const movingHi = moveMode || cursor.dragging;
-    ctx.strokeStyle = movingHi ? 'rgba(52, 211, 153, 0.94)' : (isPanelHands ? 'rgba(34, 211, 238, 0.72)' : 'rgba(148, 163, 184, 0.45)');
-    ctx.lineWidth = movingHi ? 4.2 : 2.8;
-    roundRect(ctx, 4, 4, cv.width - 8, cv.height - 8, 24);
-    ctx.stroke();
-
-    ctx.fillStyle = movingHi ? 'rgba(16, 185, 129, 0.28)' : 'rgba(15, 23, 42, 0.56)';
-    roundRect(ctx, titlebarRect.x, titlebarRect.y, titlebarRect.w, titlebarRect.h, 14);
-    ctx.fill();
-
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = isPanelHands ? '#67e8f9' : '#fde68a';
-    ctx.font = '700 17px Inter, sans-serif';
-    ctx.fillText(`${isPanelHands ? 'PANEL HANDS' : 'PARKED (OBJ HANDS)'}  •  ${PAGE_TITLES[STATE.arPanelPage]}`, 28, 30);
-
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
-    ctx.font = '600 12.5px "JetBrains Mono", monospace';
-    ctx.fillText(
-      movingHi ? 'PLACING VERTICAL PANEL — Release to lock' : (sel ? `${sel.name}  |  ${sel.sc.toFixed(2)}x  |  ${Math.round(sel.ry)}°` : 'Locked 90° Vertical in Space'),
-      28, 53
-    );
-
-    drawGlassButton(ctx, mainButtons, { id: 'pgPrev', label: '◀', x: 484, y: 17, w: 62, h: 48, fs: 18 }, 'main', now);
-    drawGlassButton(ctx, mainButtons, { id: 'pgNext', label: '▶', x: 560, y: 17, w: 62, h: 48, fs: 18 }, 'main', now);
-
-    if (STATE.arPanelPage === 0) {
-      [
-        { id: 'rotL', label: '↺  Rot -30°', x: 24,  y: 92,  w: 186, h: 110, fs: 19 },
-        { id: 'rotR', label: '↻  Rot +30°', x: 227, y: 92,  w: 186, h: 110, fs: 19 },
-        { id: 'spin', label: sel?.spin ? '⏸  Pause' : '▶  Spin', x: 430, y: 92, w: 186, h: 110, fs: 19, active: Boolean(sel?.spin) },
-        { id: 'scDn', label: '−  Smaller',  x: 24,  y: 222, w: 186, h: 110, fs: 19 },
-        { id: 'scUp', label: '+  Bigger',   x: 227, y: 222, w: 186, h: 110, fs: 19 },
-        { id: 'exp',  label: sel?.ex > 0.5 ? 'Assemble' : 'Explode', x: 430, y: 222, w: 186, h: 110, fs: 19, active: (sel?.ex || 0) > 0.5 }
-      ].forEach((b) => drawGlassButton(ctx, mainButtons, b, 'main', now));
-    } else if (STATE.arPanelPage === 1) {
-      [
-        { id: 'sp_gyro',     label: '+ Gyro-Core',  x: 24,  y: 92,  w: 186, h: 110, fs: 18 },
-        { id: 'sp_pavilion', label: '+ Pavilion',   x: 227, y: 92,  w: 186, h: 110, fs: 18 },
-        { id: 'sp_atom',     label: '+ Atom',       x: 430, y: 92,  w: 186, h: 110, fs: 18 },
-        { id: 'sp_drone',    label: '+ Drone',      x: 24,  y: 222, w: 186, h: 110, fs: 18 },
-        { id: 'sp_cube',     label: '+ Glass Cube', x: 227, y: 222, w: 186, h: 110, fs: 18 },
-        { id: 'sp_rocket',   label: '+ Rocket',     x: 430, y: 222, w: 186, h: 110, fs: 18, primary: true }
-      ].forEach((b) => drawGlassButton(ctx, mainButtons, b, 'main', now));
-    } else {
-      ctx.fillStyle = 'rgba(5, 8, 17, 0.82)';
-      roundRect(ctx, 22, 86, 466, 46, 12);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1.4; ctx.stroke();
-      ctx.fillStyle = '#f1f5f9'; ctx.font = '600 17px "JetBrains Mono", monospace';
-      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      ctx.fillText((STATE.arTypedText || 'Type: red sphere, rocket...') + '|', 34, 109);
-
-      drawGlassButton(ctx, mainButtons, { id: 'kb_go', label: 'Create', x: 502, y: 86, w: 116, h: 46, fs: 16, primary: true }, 'main', now);
-
-      const rows = ['QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'];
-      rows.forEach((row, ri) => {
-        const kw = 52, kh = 52, gap = 8;
-        const rowW = row.length * (kw + gap) - gap;
-        const sx = (cv.width - rowW) * 0.5, sy = 146 + ri * 60;
-        for (let ci = 0; ci < row.length; ci++) {
-          const ch = row[ci];
-          drawGlassButton(ctx, mainButtons, { id: 'k_' + ch, key: ch, label: ch, x: sx + ci * (kw + gap), y: sy, w: kw, h: kh, fs: 18, r: 10 }, 'main', now);
-        }
-      });
-      drawGlassButton(ctx, mainButtons, { id: 'k_SPC', label: 'SPACE', x: 98,  y: 326, w: 224, h: 44, fs: 15, r: 10 }, 'main', now);
-      drawGlassButton(ctx, mainButtons, { id: 'k_DEL', label: 'DEL',   x: 336, y: 326, w: 102, h: 44, fs: 15, r: 10 }, 'main', now);
-      drawGlassButton(ctx, mainButtons, { id: 'k_CLR', label: 'CLEAR', x: 452, y: 326, w: 100, h: 44, fs: 15, r: 10, danger: true }, 'main', now);
-    }
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = inCooldown ? '#34d399' : 'rgba(203, 213, 225, 0.88)';
-    ctx.font = '600 12.5px Inter, sans-serif';
-    ctx.fillText(
-      inCooldown
-        ? '✓ Action Confirmed — Cooldown Active'
-        : (isPanelHands
-          ? '☝️ Click · 👌 Move · 👋 Swipe · ✌️ Park · ✊ Close · 👍 Voice AI'
-          : 'Panel Parked · 🖐️ Palm 1.4s = Panel · 👍 Thumbs Up 1.0s = Voice AI'),
-      cv.width * 0.5, 390
-    );
-
-    if (cursor.surface === 'main') drawCursorOnCanvas(ctx, now);
-    tex.needsUpdate = true;
-
-    barButtons = [];
-    barCtx.clearRect(0, 0, barCv.width, barCv.height);
-
-    barCtx.fillStyle = `rgba(10, 16, 28, ${clamp(glassA + 0.10, 0.60, 0.88).toFixed(2)})`;
-    roundRect(barCtx, 4, 4, barCv.width - 8, barCv.height - 8, 22);
-    barCtx.fill();
-    barCtx.strokeStyle = moveMode ? 'rgba(52, 211, 153, 0.85)' : 'rgba(255, 255, 255, 0.24)';
-    barCtx.lineWidth = 2.4;
-    barCtx.stroke();
-
-    const pctLabel = `${Math.round(glassA * 100)}%`;
-    [
-      { id: 'bar_hmode',   label: isPanelHands ? 'Hands: Panel' : 'Hands: Obj', x: 12,  y: 14, w: 146, h: 60, fs: 15, r: 13, active: isPanelHands },
-      { id: 'bar_move',    label: moveMode ? 'Done Move' : 'Move',              x: 168, y: 14, w: 108, h: 60, fs: 15, r: 13, active: moveMode },
-      { id: 'bar_place',   label: 'Bring Here',                                 x: 286, y: 14, w: 120, h: 60, fs: 15, r: 13 },
-      { id: 'bar_opacity', label: `Glass ${pctLabel}`,                          x: 416, y: 14, w: 112, h: 60, fs: 15, r: 13 },
-      { id: 'bar_close',   label: 'Close',                                      x: 538, y: 14, w: 90,  h: 60, fs: 15, r: 13, danger: true }
-    ].forEach((b) => drawGlassButton(barCtx, barButtons, b, 'bar', now));
-
-    if (cursor.surface === 'bar') drawCursorOnCanvas(barCtx, now);
-    barTex.needsUpdate = true;
-
-    backMat.opacity = clamp(glassA * 0.72, 0.30, 0.60);
-    stemMat.color.setHex(movingHi ? 0x34d399 : (isPanelHands ? 0x22d3ee : 0xfbbf24));
-    footMat.color.setHex(movingHi ? 0x34d399 : (isPanelHands ? 0x22d3ee : 0xfbbf24));
-
-    if (hoveredBtn && hoveredBtn.surface === 'main') {
-      const bw = (hoveredBtn.w / cv.width) * PANEL_W;
-      const bh = (hoveredBtn.h / cv.height) * PANEL_H;
-      const bx = ((hoveredBtn.x + hoveredBtn.w * 0.5) / cv.width - 0.5) * PANEL_W;
-      const by = (0.5 - (hoveredBtn.y + hoveredBtn.h * 0.5) / cv.height) * PANEL_H;
-      hoverPopMesh.scale.set(bw / 0.1, bh / 0.04, 1);
-      hoverPopMesh.position.x = bx;
-      hoverPopMesh.position.y = by;
-      hoverPopMesh.visible = true;
-      const flashing = flashBtnId === hoveredBtn.id && now < flashUntil;
-      popMat.color.setHex(flashing ? 0x34d399 : 0x22d3ee);
-      popMat.opacity = flashing ? 0.30 : 0.14;
-      targetPopZ = flashing ? -0.003 : 0.004;
-    } else {
-      hoverPopMesh.visible = false;
-      targetPopZ = 0;
-    }
-
-    if ($('ar-page-badge')) $('ar-page-badge').textContent = `Page ${STATE.arPanelPage + 1}/3`;
-    cursor.dirty = false;
-    cursor.lastDrawTs = now;
-  }
-
-  function hitTestRayNDC(nx, ny) {
-    if (!STATE.arScreenOn || !root.visible) return { btn: null, titlebar: false, hitSurface: null, px: 0, py: 0 };
-    const activeCam = getActiveRenderCam();
-    activeCam.updateMatrixWorld(true);
-    panelGroup.updateMatrixWorld(true);
-
-    ptrNdc.set(nx, ny);
-    raycaster.setFromCamera(ptrNdc, activeCam);
-    const hits = raycaster.intersectObjects([mainMesh, barMesh], false);
-    if (!hits.length || !hits[0].uv) return { btn: null, titlebar: false, hitSurface: null, px: 0, py: 0 };
-
-    const h = hits[0];
-    const surface = h.object.userData.surface;
-    const isMain = surface === 'main';
-    const w = isMain ? cv.width : barCv.width;
-    const hPx = isMain ? cv.height : barCv.height;
-    const px = h.uv.x * w;
-    const py = (1 - h.uv.y) * hPx;
-    const list = isMain ? mainButtons : barButtons;
-
-    const pad = 1;
-    let bestBtn = null, bestDist = Infinity;
-    for (const b of list) {
-      if (px >= b.x - pad && px <= b.x + b.w + pad && py >= b.y - pad && py <= b.y + b.h + pad) {
-        const d = Math.hypot(px - (b.x + b.w * 0.5), py - (b.y + b.h * 0.5));
-        if (d < bestDist) { bestDist = d; bestBtn = b; }
-      }
-    }
-    if (bestBtn) return { btn: bestBtn, titlebar: false, hitSurface: surface, px, py };
-
-    if (isMain) {
-      const tr = titlebarRect;
-      if (px >= tr.x && px <= tr.x + tr.w && py >= tr.y && py <= tr.y + tr.h) {
-        return { btn: null, titlebar: true, hitSurface: 'main', px, py };
-      }
-    }
-    return { btn: null, titlebar: false, hitSurface: surface, px, py };
-  }
-
-  function setPage(idx) {
-    STATE.arPanelPage = ((idx % 3) + 3) % 3;
-    hoveredBtn = null; holdBtnId = null; holdElapsedMs = 0; latchedBtnId = null;
-    redraw(performance.now());
-  }
-
-  function triggerButton(b) {
-    if (!b || !isHost()) return false;
-    const now = performance.now();
-    if (now < globalCooldownUntil) return false;
-
-    globalCooldownUntil = now + BTN_GLOBAL_COOLDOWN_MS;
-    latchedBtnId = b.id;
-    flashBtnId = b.id;
-    flashUntil = now + 320;
-    holdElapsedMs = 0;
-    holdBtnId = null;
-
-    playGlassClickFeedback(940);
-
-    const sel = getSelectedObj();
-    if (b.id === 'pgPrev') setPage(STATE.arPanelPage - 1);
-    else if (b.id === 'pgNext') setPage(STATE.arPanelPage + 1);
-    else if (b.id === 'bar_close') { toggleARScreen(); return true; }
-    else if (b.id === 'bar_hmode') setHandControlMode(activeHandMode === 'PANEL' ? 'OBJECT' : 'PANEL', true);
-    else if (b.id === 'bar_place') placeInFrontOfViewer(false);
-    else if (b.id === 'bar_move') {
-      moveMode = !moveMode;
-      toast(moveMode ? 'Drag screen to position vertical panel, tap Done Move to lock' : 'AR Panel locked in place', 'ok');
-    } else if (b.id === 'bar_opacity') {
-      opacityIdx = (opacityIdx + 1) % OPACITY_PRESETS.length;
-      toast(`Panel glass opacity: ${Math.round(getGlassAlpha() * 100)}%`, 'info');
-    } else if (b.id === 'rotL' && sel) { bakeAutoSpinIfNeeded(sel); sel.ry = wrapDeg(sel.ry - 30); syncSlidersFromSelected(); hooks.syncRoomState(); }
-    else if (b.id === 'rotR' && sel) { bakeAutoSpinIfNeeded(sel); sel.ry = wrapDeg(sel.ry + 30); syncSlidersFromSelected(); hooks.syncRoomState(); }
-    else if (b.id === 'spin' && sel) { sel.spin = !sel.spin; syncSlidersFromSelected(); hooks.syncRoomState(); }
-    else if (b.id === 'scDn' && sel) { sel.sc = clamp(+(sel.sc - 0.15).toFixed(2), 0.3, 2.5); syncSlidersFromSelected(); hooks.syncRoomState(); }
-    else if (b.id === 'scUp' && sel) { sel.sc = clamp(+(sel.sc + 0.15).toFixed(2), 0.3, 2.5); syncSlidersFromSelected(); hooks.syncRoomState(); }
-    else if (b.id === 'exp' && sel) { sel.ex = sel.ex > 0.5 ? 0 : 1; syncSlidersFromSelected(); hooks.syncRoomState(); }
-    else if (b.id === 'sp_gyro') addSceneObject({ kind: 'preset', modelId: 'gyro', name: 'Gyro-Core' });
-    else if (b.id === 'sp_pavilion') addSceneObject({ kind: 'preset', modelId: 'pavilion', name: 'Pavilion' });
-    else if (b.id === 'sp_atom') addSceneObject({ kind: 'preset', modelId: 'atom', name: 'Solar Atom' });
-    else if (b.id === 'sp_drone') addSceneObject({ kind: 'preset', modelId: 'drone', name: 'Cyber Drone' });
-    else if (b.id === 'sp_cube') addSceneObject({ kind: 'text3d', name: 'Glass Cube', modelId: 'cube', spec: { shape: 'cube', mat: 'glass' }, color: '#22d3ee', spin: false });
-    else if (b.id === 'sp_rocket') addSceneObject({ kind: 'text3d', name: 'Gold Rocket', modelId: 'rocket', spec: { shape: 'rocket', mat: 'metal' }, color: '#fbbf24', spin: false });
-    else if (b.id === 'k_SPC') STATE.arTypedText += ' ';
-    else if (b.id === 'k_DEL') STATE.arTypedText = STATE.arTypedText.slice(0, -1);
-    else if (b.id === 'k_CLR') STATE.arTypedText = '';
-    else if (b.id === 'kb_go') {
-      const parsed = parseText3D(STATE.arTypedText);
-      if (parsed) {
-        addSceneObject({ kind: 'text3d', name: parsed.label, modelId: parsed.shape, spec: parsed, color: parsed.color, sc: parsed.sc, wf: parsed.wf, spin: false });
-        STATE.arTypedText = '';
-      } else toast('Try: red sphere, glass cube, rocket, table', 'warn');
-    } else if (b.key) {
-      STATE.arTypedText = (STATE.arTypedText + b.key.toLowerCase()).slice(0, 28);
-    }
-
-    cursor.dirty = true;
-    redraw(now);
-    return true;
-  }
-
-  function aimWithIndexPoint(normX, normY, now) {
-    cursor.lastValidHandTs = now;
-    cursor.pointingActive = true;
-    cursor.dragging = false;
-
-    const nx = normX * 2 - 1, ny = 1 - normY * 2;
-    const hit = hitTestRayNDC(nx, ny);
-
-    if (!hit.hitSurface) {
-      cursor.visible = false; hoveringTitlebar = false;
-      if (hoveredBtn) {
-        if (!hoverMissSince) hoverMissSince = now;
-        if (now - hoverMissSince > BTN_CLICK_GRACE_MS) {
-          hoveredBtn = null; holdBtnId = null; holdElapsedMs = 0; latchedBtnId = null;
-          cursor.dirty = true;
-        }
-      } else latchedBtnId = null;
-      return;
-    }
-
-    hoverMissSince = 0;
-    const switchedSurface = cursor.surface !== hit.hitSurface || !cursor.visible;
-    cursor.visible = true;
-    cursor.surface = hit.hitSurface;
-    cursor.tx = hit.px; cursor.ty = hit.py;
-    if (switchedSurface) { cursor.x = hit.px; cursor.y = hit.py; }
-    hoveringTitlebar = hit.titlebar;
-
-    const nextId = hit.btn ? hit.btn.id : null;
-    const prevId = hoveredBtn ? hoveredBtn.id : null;
-    if (nextId !== prevId) {
-      hoveredBtn = hit.btn; holdBtnId = nextId; holdElapsedMs = 0; lastHoldTickTs = now;
-      if (latchedBtnId && latchedBtnId !== nextId) latchedBtnId = null;
-      cursor.dirty = true;
-    }
-  }
-
-  glCanvas.addEventListener('pointerdown', (e) => {
-    if (!STATE.arScreenOn || !root.visible || !isHost()) return;
-    const rect = glCanvas.getBoundingClientRect();
-    const nx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-    const ny = -((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
-    const hit = hitTestRayNDC(nx, ny);
-
-    touchDown = { id: e.pointerId, x: e.clientX, y: e.clientY, btnId: hit.btn?.id || null };
-    touchLastXY = { x: e.clientX, y: e.clientY };
-
-    if (moveMode || hit.titlebar) {
-      touchDragPanel = true;
-      try { glCanvas.setPointerCapture(e.pointerId); } catch (_) {}
-    }
-  });
-
-  glCanvas.addEventListener('pointermove', (e) => {
-    if (!touchDown || touchDown.id !== e.pointerId) return;
-    if (touchDragPanel && STATE.arScreenOn) {
-      const dx = e.clientX - touchLastXY.x, dy = e.clientY - touchLastXY.y;
-      touchLastXY = { x: e.clientX, y: e.clientY };
-      if (Math.hypot(dx, dy) > 0.5) movePanelInSpace(dx * 0.0014, -dy * 0.0012, 0);
-    }
-  });
-
-  function onTouchEnd(e) {
-    if (!touchDown || touchDown.id !== e.pointerId) return;
-    const moved = Math.hypot(e.clientX - touchDown.x, e.clientY - touchDown.y);
-    const startBtnId = touchDown.btnId;
-    touchDown = null;
-    if (touchDragPanel) {
-      touchDragPanel = false;
-      try { glCanvas.releasePointerCapture(e.pointerId); } catch (_) {}
-    }
-    if (moved < 14 && startBtnId && STATE.arScreenOn) {
-      const rect = glCanvas.getBoundingClientRect();
-      const nx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
-      const ny = -((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
-      const hit = hitTestRayNDC(nx, ny);
-      if (hit.btn && hit.btn.id === startBtnId) {
-        hoveredBtn = hit.btn;
-        triggerButton(hit.btn);
-        hoveredBtn = null; latchedBtnId = null;
-      }
-    }
-  }
-  glCanvas.addEventListener('pointerup', onTouchEnd);
-  glCanvas.addEventListener('pointercancel', onTouchEnd);
-
-  function updateGaze(now = performance.now()) {
-    if (!STATE.arScreenOn || !root.visible) return;
-    const spaceType = syncWorldParent();
-    if (placedParentType !== spaceType) placeInFrontOfViewer(true);
-
-    if (!cursor.pointingActive || activeHandMode !== 'PANEL' || (now - cursor.lastValidHandTs) > NO_HAND_WATCHDOG_MS) {
-      clearHoverAndCursor();
-    }
-
-    if (cursor.visible && cursor.pointingActive) {
-      const dist = Math.hypot(cursor.tx - cursor.x, cursor.ty - cursor.y);
-      const alpha = dist > 40 ? 0.44 : 0.25;
-      if (dist > 0.35) {
-        cursor.x += (cursor.tx - cursor.x) * alpha;
-        cursor.y += (cursor.ty - cursor.y) * alpha;
-        cursor.dirty = true;
-      }
-    }
-
-    const inCooldown = now < globalCooldownUntil;
-    if (cursor.pointingActive && hoveredBtn && !cursor.dragging && !moveMode && !inCooldown && latchedBtnId !== hoveredBtn.id) {
-      if (holdBtnId !== hoveredBtn.id) {
-        holdBtnId = hoveredBtn.id; holdElapsedMs = 0; lastHoldTickTs = now;
-      } else {
-        const dtMs = clamp(now - (lastHoldTickTs || now), 0, 80);
-        lastHoldTickTs = now;
-        holdElapsedMs += dtMs;
-        cursor.dirty = true;
-        if (holdElapsedMs >= BTN_CLICK_HOLD_MS) {
-          const lbl = hoveredBtn.label;
-          if (triggerButton(hoveredBtn)) {
-            highlightGestureCard('PANEL_CLICK');
-            setGestHUD(`[PANEL] ✓ CLICKED: ${lbl}`, 0, false);
-          }
-        }
-      }
-    } else if (holdElapsedMs > 0) {
-      holdElapsedMs = 0; lastHoldTickTs = now; cursor.dirty = true;
-    }
-
-    const animActive = now < flashUntil || now < globalCooldownUntil;
-    if ((cursor.dirty || animActive) && now - cursor.lastDrawTs >= 28) redraw(now);
-  }
-
-  function updateSmooth(dt = 0.016) {
-    if (!root.visible) return;
-    lastAnimTickTs = performance.now();
-    syncWorldParent();
-    const k = clamp(dt * 12, 0.14, 0.30);
-    panelGroup.position.lerp(targetPos, k);
-    panelGroup.quaternion.slerp(targetQuat, k);
-    panelGroup.scale.setScalar(panelGroup.scale.x + (targetScale - panelGroup.scale.x) * k);
-    currentPopZ += (targetPopZ - currentPopZ) * 0.28;
-    hoverPopMesh.position.z = 0.002 + currentPopZ;
-  }
-
-  mainMesh.onBeforeRender = () => {
-    const now = performance.now();
-    if (now - lastAnimTickTs > 24) {
-      updateGaze(now);
-      updateSmooth(0.016);
-    }
-  };
-
-  return {
-    setVisible(on) {
-      root.visible = Boolean(on);
-      if (on) {
-        const spaceType = syncWorldParent();
-        if (placedParentType !== spaceType) placeInFrontOfViewer(true);
-        clearHoverAndCursor();
-        redraw(performance.now());
-      } else {
-        moveMode = false;
-        clearHoverAndCursor();
-      }
-    },
-    setPage,
-    nextPage(dir = 1) { setPage(STATE.arPanelPage + dir); },
-    toggleKeyboard() { setPage(STATE.arPanelPage === 2 ? 0 : 2); },
-    resetPanelTransform() { targetScale = 1.0; placeInFrontOfViewer(false); },
-    placeInFrontOfViewer,
-    movePanelInSpace,
-    aimWithIndexPoint,
-    clearHoverAndCursor,
-    setDraggingVisual(on) { if (cursor.dragging !== Boolean(on)) { cursor.dragging = Boolean(on); cursor.dirty = true; } },
-    hasHoverButton: () => Boolean(hoveredBtn),
-    getHoveredButtonLabel: () => hoveredBtn?.label || '',
-    getHoverHoldProgress: () => clamp(holdElapsedMs / BTN_CLICK_HOLD_MS, 0, 1),
-    isInClickCooldown: () => performance.now() < globalCooldownUntil,
-    isLatched: () => Boolean(latchedBtnId),
-    getPanelScale: () => targetScale,
-    setPanelScale(s) { targetScale = clamp(s, 0.72, 1.45); },
-    markDirty() { cursor.dirty = true; },
-    updateGaze,
-    updateSmooth,
-    redraw
-  };
-})();
-
-function setHandControlMode(nextMode, showToast = false) {
-  activeHandMode = nextMode === 'PANEL' ? 'PANEL' : 'OBJECT';
-  SpatialOS.clearHoverAndCursor();
-  SpatialOS.markDirty();
-  if (STATE.arScreenOn) SpatialOS.redraw(performance.now());
-  if (showToast) {
-    toast(
-      activeHandMode === 'PANEL'
-        ? '🪟 PANEL HANDS active (3D objects locked safely)'
-        : '🧊 OBJECT HANDS active (AR Panel parked in space)',
-      'ok'
-    );
-  }
+  writeJSONStorage(localStorage, PREFS_KEY, next);
 }
 
-export function updateGazeDotsUI() {
-  ['gaze-center', 'gaze-left', 'gaze-right'].forEach((id) => {
-    const el = $(id);
-    if (el) el.style.display = 'none';
+function saveHostBoardPref() {
+  saveUserPrefs({
+    boardConfig: {
+      sheetW_mm: STATE.boardConfig.sheetW_mm,
+      sheetH_mm: STATE.boardConfig.sheetH_mm,
+      squareMM: STATE.boardConfig.squareMM,
+      markerMM: STATE.boardConfig.markerMM
+    }
   });
 }
 
-export function toggleARScreen() {
-  if (!isHost()) return;
-  STATE.arScreenOn = !STATE.arScreenOn;
-  SpatialOS.setVisible(STATE.arScreenOn);
-  if (STATE.arScreenOn) {
-    setHandControlMode('PANEL', false);
-    toast('AR Panel placed vertically — stays where you keep it', 'ok');
-  } else {
-    setHandControlMode('OBJECT', false);
-  }
-  updateGazeDotsUI();
-  updateEditHintPill();
-  $('btn-ar-screen')?.classList.toggle('active', STATE.arScreenOn);
-  if ($('btn-panel-arscreen')) $('btn-panel-arscreen').textContent = `AR Panels: ${STATE.arScreenOn ? 'ON' : 'OFF'}`;
+function saveLastRoomRecord(code, role) {
+  if (!code) return;
+  writeJSONStorage(localStorage, LAST_ROOM_KEY, {
+    code,
+    role,
+    hostDeviceId: role === 'host' ? STATE.deviceId : null,
+    viewerDevice: window.SELECTED_VIEWER_DEVICE || STATE.viewerDevice || 'phone',
+    savedAt: Date.now()
+  });
 }
 
-hooks.updateGazeDotsUI = updateGazeDotsUI;
-hooks.toggleARScreen = toggleARScreen;
-
-/* =========================================================================
-   2. ORDERED DUAL-MODE HAND GESTURE ENGINE + GLOBAL 👍 THUMBS UP VOICE WAKE
-   ========================================================================= */
-const HAND_CONNS = [
-  [0, 1], [1, 2], [2, 3], [3, 4],
-  [0, 5], [5, 6], [6, 7], [7, 8],
-  [5, 9], [9, 10], [10, 11], [11, 12],
-  [9, 13], [13, 14], [14, 15], [15, 16],
-  [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]
-];
-
-export function setGestHUD(txt, pct, showProg) {
-  if ($('gest-txt')) $('gest-txt').textContent = txt;
-  if ($('gest-prog-wrap')) $('gest-prog-wrap').style.display = showProg ? 'block' : 'none';
-  if ($('gest-prog')) $('gest-prog').style.width = `${pct}%`;
+function getValidLastRoom() {
+  const rec = readJSONStorage(localStorage, LAST_ROOM_KEY);
+  if (!rec || !rec.code || !rec.savedAt) return null;
+  if (Date.now() - rec.savedAt > LAST_ROOM_TTL_MS) {
+    writeJSONStorage(localStorage, LAST_ROOM_KEY, null);
+    return null;
+  }
+  return rec;
 }
 
-export function updateHandAIUI() {
-  const b = $('hand-ai-badge');
-  if (b) {
-    b.textContent = STATE.handLoading ? 'Loading…' : (STATE.gesturesOn ? STATE.handAiState : 'Off');
-    b.className = STATE.gesturesOn ? (STATE.handAiState.includes('Nap') ? 'badge warn' : 'badge ok') : 'badge';
+function loadSavedPrefs() {
+  const prefs = readJSONStorage(localStorage, PREFS_KEY) || {};
+  if (prefs.deviceName && typeof prefs.deviceName === 'string' && prefs.deviceName.trim()) {
+    STATE.deviceName = prefs.deviceName.trim().slice(0, 28);
   }
-  $('btn-gestures')?.classList.toggle('active', STATE.gesturesOn);
-  if ($('gest-hud')) $('gest-hud').style.display = (STATE.gesturesOn && (STATE.mode === 'ar' || STATE.mode === 'sim')) ? 'flex' : 'none';
-  if ($('btn-panel-gestures')) $('btn-panel-gestures').textContent = STATE.handLoading ? 'Loading AI…' : (STATE.gesturesOn ? 'Disable Hand Gestures' : 'Enable Hand Gestures');
-  updateEditHintPill();
-}
+  const chosenDev = prefs.viewerDevice || detectDefaultViewerDevice();
+  selectViewerDeviceTile(chosenDev);
 
-class HandGestureEngine {
-  constructor() {
-    this.lm = null;
-    this.lastTs = -1;
-
-    this.stableCand = 'IDLE';
-    this.stableSince = 0;
-    this.stablePose = 'IDLE';
-
-    this.modeLockoutUntil = 0;
-    this.waitReleasePose = null;
-    this.thumbsUpCooldownUntil = 0;
-
-    this.holdKey = null;
-    this.holdMs = 0;
-    this.holdLastSeenTs = 0;
-    this.holdLastTickTs = 0;
-    this.chargeRing = { active: false, nx: 0.5, ny: 0.5, prog: 0, color: '#34d399', label: '' };
-
-    this.engaged = 'IDLE';
-    this.ax = 0; this.ay = 0; this.ad = 0;
-    this.sx = 0; this.sy = 0; this.sd = 0;
-    this.prevSx = 0; this.prevSy = 0;
-    this.startObj = null;
-
-    this.panelGrabbing = false;
-    this.lastGrabPos = { x: 0, y: 0, palm: 0.12 };
-
-    this.swipeTrail = [];
-    this.swipeCooldownUntil = 0;
+  if (Number.isFinite(prefs.fovDeg)) {
+    STATE.fovDeg = clamp(Math.round(prefs.fovDeg), 40, 85);
+    if ($('sl-fov')) $('sl-fov').value = STATE.fovDeg;
+    if ($('val-fov')) $('val-fov').textContent = `${STATE.fovDeg}°`;
   }
-
-  async load() {
-    if (this.lm) return true;
-    STATE.handLoading = true;
-    updateHandAIUI();
-    toast('Loading MediaPipe Hand AI…', 'info');
-    try {
-      const vision = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
-      const fs = await vision.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
-      const url = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
-      const opts = {
-        runningMode: 'VIDEO', numHands: 2,
-        minHandDetectionConfidence: 0.72, minHandPresenceConfidence: 0.72, minTrackingConfidence: 0.72
-      };
-      try {
-        this.lm = await vision.HandLandmarker.createFromOptions(fs, { ...opts, baseOptions: { modelAssetPath: url, delegate: 'GPU' } });
-      } catch (_) {
-        this.lm = await vision.HandLandmarker.createFromOptions(fs, { ...opts, baseOptions: { modelAssetPath: url, delegate: 'CPU' } });
-      }
-      STATE.handLoading = false;
-      toast('Hand Gestures Ready — hold 👍 Thumbs Up to wake AI Voice!', 'ok');
-      return true;
-    } catch (_) {
-      STATE.handLoading = false;
-      STATE.gesturesOn = false;
-      updateHandAIUI();
-      toast('Hand AI failed to load', 'err');
-      return false;
-    }
+  if (Number.isFinite(prefs.ipdMm)) {
+    STATE.ipdMm = clamp(Math.round(prefs.ipdMm), 50, 75);
+    stereoCam.eyeSep = STATE.ipdMm * 0.001;
+    if ($('sl-vr-ipd')) $('sl-vr-ipd').value = STATE.ipdMm;
+    if ($('val-vr-ipd')) $('val-vr-ipd').textContent = `${STATE.ipdMm} mm`;
   }
-
-  reset() {
-    this.stableCand = 'IDLE';
-    this.stablePose = 'IDLE';
-    this.engaged = 'IDLE';
-    this.startObj = null;
-    this.panelGrabbing = false;
-    this.clearHold();
-    this.swipeTrail = [];
-    STATE.poseSoftLocked = false;
-    STATE.lastHandLandmarks = [];
-    handOcclGroup.visible = false;
-    SpatialOS.clearHoverAndCursor();
-    SpatialOS.setDraggingVisual(false);
-    highlightGestureCard(null);
-    setGestHUD(activeHandMode === 'PANEL' ? '[PANEL] NO HAND' : '[OBJECT] SHOW HAND', 0, false);
+  if (Number.isFinite(prefs.depthBiasCm)) {
+    const b = clamp(Number(prefs.depthBiasCm), -4, 8);
+    DepthOcclusion.setBiasCm(b);
+    if ($('sl-depth-bias')) $('sl-depth-bias').value = b;
+    if ($('val-depth-bias')) $('val-depth-bias').textContent = `${b >= 0 ? '+' : ''}${b.toFixed(1)} cm`;
   }
-
-  clearHold() {
-    this.holdKey = null;
-    this.holdMs = 0;
-    this.holdLastSeenTs = 0;
-    this.chargeRing.active = false;
+  if (Number.isFinite(prefs.depthScale)) {
+    const s = clamp(Number(prefs.depthScale), 0.6, 1.6);
+    AIDepthEngine.setManualScale(s);
+    if ($('sl-depth-scale')) $('sl-depth-scale').value = s;
+    if ($('val-depth-scale')) $('val-depth-scale').textContent = `${s.toFixed(2)}x`;
   }
-
-  d2(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
-
-  isRealHand(lm) {
-    if (!lm || lm.length < 21) return false;
-    let minX = 1, maxX = 0, minY = 1, maxY = 0;
-    for (let i = 0; i < 21; i++) {
-      const p = lm[i];
-      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return false;
-      if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
-    }
-    const area = (maxX - minX) * (maxY - minY);
-    return this.d2(lm[0], lm[9]) >= 0.055 && area >= 0.0045;
-  }
-
-  // Mutually Exclusive Finger Bitmask Classifier (with dedicated 👍 THUMBS_UP)
-  classify(lm) {
-    const w = lm[0];
-    const palmSize = Math.max(0.05, this.d2(w, lm[9]));
-    const pinchRatio = this.d2(lm[4], lm[8]) / palmSize;
-
-    const ext = (tip, pip, mcp) => (
-      this.d2(lm[tip], w) > this.d2(lm[pip], w) * 1.13 &&
-      this.d2(lm[tip], w) > this.d2(lm[mcp], w) * 1.24
-    );
-    const curl = (tip, pip) => this.d2(lm[tip], w) < this.d2(lm[pip], w) * 1.05;
-
-    const iE = ext(8, 6, 5), mE = ext(12, 10, 9), rE = ext(16, 14, 13), pE = ext(20, 18, 17);
-    const iC = curl(8, 6), mC = curl(12, 10), rC = curl(16, 14), pC = curl(20, 18);
-    const tE = this.d2(lm[4], lm[17]) > this.d2(lm[3], lm[17]) * 1.06 && this.d2(lm[4], lm[5]) > palmSize * 0.42;
-
-    const base = {
-      ix: lm[8].x, iy: lm[8].y,
-      tx: lm[4].x, ty: lm[4].y,
-      px: lm[9].x, py: lm[9].y,
-      cx: lm[9].x, cy: lm[9].y,
-      palmSize, pinchRatio
+  if (prefs.boardConfig && Number.isFinite(prefs.boardConfig.sheetW_mm) && Number.isFinite(prefs.boardConfig.sheetH_mm)) {
+    STATE.boardConfig = {
+      ...STATE.boardConfig,
+      sheetW_mm: prefs.boardConfig.sheetW_mm,
+      sheetH_mm: prefs.boardConfig.sheetH_mm,
+      squareMM: prefs.boardConfig.squareMM || 40.0,
+      markerMM: prefs.boardConfig.markerMM || 30.0
     };
+  }
+}
 
-    // 1. OK Pinch vs Regular Pinch
-    if (pinchRatio < 0.42) {
-      const okFanned = (mE && rE) || (mE && pE) || (rE && pE);
-      return { ...base, g: okFanned ? 'OK_PINCH' : 'PINCH', cx: (lm[4].x + lm[8].x) * 0.5, cy: (lm[4].y + lm[8].y) * 0.5 };
-    }
-    // 2. Open Palm
-    if (iE && mE && rE && pE && tE && pinchRatio > 0.55) {
-      return { ...base, g: 'OPEN_PALM' };
-    }
-    // 3. Index Point
-    if (iE && mC && rC && pC && pinchRatio > 0.52) {
-      return { ...base, g: 'INDEX_POINT', cx: lm[8].x, cy: lm[8].y };
-    }
-    // 4. Peace (V-Sign)
-    if (iE && mE && rC && pC && pinchRatio > 0.50) {
-      return { ...base, g: 'PEACE', cx: (lm[8].x + lm[12].x) * 0.5, cy: (lm[8].y + lm[12].y) * 0.5 };
-    }
-    // 5. 👍 THUMBS UP (Strict upward thumb geometry + all 4 fingers curled -> distinct from FIST!)
-    if (iC && mC && rC && pC && pinchRatio > 0.50) {
-      const thumbUp = (
-        lm[4].y < lm[3].y - palmSize * 0.13 &&
-        lm[4].y < lm[2].y - palmSize * 0.24 &&
-        lm[4].y < lm[5].y - palmSize * 0.12 &&
-        this.d2(lm[4], lm[5]) > palmSize * 0.44
-      );
-      if (thumbUp) {
-        return { ...base, g: 'THUMBS_UP', cx: lm[4].x, cy: lm[4].y };
+/* =========================================================================
+   0B. INSTANT QR CODE INVITE GENERATOR (LAZY-LOADED + ZERO STARTUP DELAY)
+   ========================================================================= */
+let qrLibPromise = null;
+let qrModalEl = null;
+
+function buildRoomInviteUrl(code) {
+  const u = new URL(window.location.origin + window.location.pathname);
+  u.searchParams.set('room', code);
+  return u.toString();
+}
+
+async function getQRCodeLib() {
+  if (!qrLibPromise) {
+    qrLibPromise = import('https://cdn.jsdelivr.net/npm/qrcode@1.5.4/+esm')
+      .then((m) => m.default || m)
+      .catch(() => null);
+  }
+  return qrLibPromise;
+}
+
+async function renderQRCodeInto(container, url, sizePx = 196) {
+  if (!container || !url) return;
+  container.innerHTML = '<div class="muted" style="padding:18px;color:#334155;">Generating QR…</div>';
+  const QRCode = await getQRCodeLib();
+  if (QRCode && typeof QRCode.toString === 'function') {
+    try {
+      const svg = await QRCode.toString(url, {
+        type: 'svg',
+        width: sizePx,
+        margin: 2,
+        errorCorrectionLevel: 'M',
+        color: { dark: '#050811', light: '#ffffff' }
+      });
+      container.innerHTML = svg;
+      const svgEl = container.querySelector('svg');
+      if (svgEl) {
+        svgEl.style.width = `${sizePx}px`;
+        svgEl.style.height = `${sizePx}px`;
+        svgEl.style.display = 'block';
       }
-      // 6. Closed Fist (4 fingers curled, thumb tucked down/sideways)
-      return { ...base, g: 'FIST' };
-    }
-    return { ...base, g: 'IDLE' };
+      return;
+    } catch (_) {}
+  }
+  const img = document.createElement('img');
+  img.src = `https://api.qrserver.com/v1/create-qr-code/?size=${sizePx}x${sizePx}&margin=6&data=${encodeURIComponent(url)}`;
+  img.alt = 'Room QR Code';
+  img.width = sizePx;
+  img.height = sizePx;
+  img.style.display = 'block';
+  img.style.borderRadius = '6px';
+  container.innerHTML = '';
+  container.appendChild(img);
+}
+
+function ensureQRInviteUI() {
+  const copyLinkBtn = $('btn-copy-link');
+  const syncActionsRow = copyLinkBtn?.parentElement;
+  if (syncActionsRow && !$('btn-show-qr')) {
+    const qrBtn = document.createElement('button');
+    qrBtn.id = 'btn-show-qr';
+    qrBtn.type = 'button';
+    qrBtn.className = 'btn sm indigo';
+    qrBtn.innerHTML = '<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2"/></svg><span>QR Join</span>';
+    syncActionsRow.insertBefore(qrBtn, $('btn-room-leave') || null);
+    qrBtn.addEventListener('click', openQRInviteModal);
   }
 
-  updateStablePose(rawPose, now) {
-    if (rawPose === this.stablePose) {
-      this.stableCand = rawPose;
-      return this.stablePose;
-    }
-    if (rawPose !== this.stableCand) {
-      this.stableCand = rawPose;
-      this.stableSince = now;
-      return this.stablePose;
-    }
-    if (now - this.stableSince >= GESTURE_STABILITY_MS) {
-      this.stablePose = rawPose;
-    }
-    return this.stablePose;
+  const syncCard = copyLinkBtn?.closest('.card');
+  if (syncCard && !$('sync-qr-inline')) {
+    const box = document.createElement('div');
+    box.id = 'sync-qr-inline';
+    box.style.cssText = 'display:none;align-items:center;gap:12px;padding:10px;border-radius:12px;background:rgba(5,8,17,0.65);border:1px solid rgba(255,255,255,0.1);';
+    box.innerHTML = `
+      <div id="sync-qr-thumb" style="background:#fff;padding:6px;border-radius:10px;cursor:pointer;flex-shrink:0;" title="Tap to enlarge QR"></div>
+      <div style="display:flex;flex-direction:column;gap:5px;min-width:0;">
+        <div style="font-size:12px;font-weight:700;color:#f8fafc;">Scan to Join Room</div>
+        <div class="muted">Point any iPhone or Android camera at this QR code to join automatically.</div>
+        <div><button id="btn-qr-enlarge" type="button" class="btn sm cyan" style="border-color:rgba(34,211,238,0.45);color:#67e8f9;">Enlarge QR</button></div>
+      </div>
+    `;
+    syncCard.appendChild(box);
+    $('sync-qr-thumb')?.addEventListener('click', openQRInviteModal);
+    $('btn-qr-enlarge')?.addEventListener('click', openQRInviteModal);
   }
 
-  stepTimedHold(key, targetMs, nx, ny, color, label, now) {
-    if (this.holdKey !== key) {
-      this.holdKey = key;
-      this.holdMs = 0;
-      this.holdLastTickTs = now;
-    }
-    const dtMs = clamp(now - (this.holdLastTickTs || now), 0, 120);
-    this.holdLastTickTs = now;
-    this.holdLastSeenTs = now;
-    this.holdMs += dtMs;
+  if (!qrModalEl) {
+    qrModalEl = document.createElement('div');
+    qrModalEl.id = 'qr-invite-modal';
+    qrModalEl.style.cssText = 'position:fixed;inset:0;z-index:88;display:none;align-items:center;justify-content:center;padding:18px;background:rgba(5,8,17,0.86);backdrop-filter:blur(16px);';
+    qrModalEl.innerHTML = `
+      <div style="width:min(92vw,340px);background:rgba(11,18,34,0.96);border:1px solid rgba(34,211,238,0.42);border-radius:20px;padding:18px;display:flex;flex-direction:column;align-items:center;gap:12px;box-shadow:0 24px 56px rgba(0,0,0,0.72);text-align:center;">
+        <div style="width:100%;display:flex;align-items:center;justify-content:space-between;">
+          <span class="badge cyan">Instant Room Invite</span>
+          <button id="btn-qr-modal-close" class="btn sm icon-only" type="button" aria-label="Close QR">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div id="qr-modal-canvas" style="background:#ffffff;padding:12px;border-radius:16px;box-shadow:0 8px 26px rgba(0,0,0,0.35);"></div>
+        <div>
+          <div class="muted" style="font-size:10.5px;text-transform:uppercase;letter-spacing:0.08em;">Room Code</div>
+          <div id="qr-modal-code" class="mono" style="font-size:26px;font-weight:700;letter-spacing:0.18em;color:#ffffff;margin-top:2px;">------</div>
+        </div>
+        <div class="muted">Scan with your iPhone or Android camera to open &amp; join live.</div>
+        <div class="row" style="width:100%;">
+          <button id="btn-qr-modal-copy" class="btn primary sm" style="flex:1;" type="button">Copy Invite Link</button>
+          <button id="btn-qr-modal-done" class="btn sm" type="button">Done</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(qrModalEl);
+    const close = () => { qrModalEl.style.display = 'none'; };
+    qrModalEl.addEventListener('click', (e) => { if (e.target === qrModalEl) close(); });
+    $('btn-qr-modal-close')?.addEventListener('click', close);
+    $('btn-qr-modal-done')?.addEventListener('click', close);
+    $('btn-qr-modal-copy')?.addEventListener('click', () => {
+      if (STATE.roomCode) copyText(buildRoomInviteUrl(STATE.roomCode), 'Invite Link');
+    });
+  }
+}
 
-    const prog = clamp(this.holdMs / targetMs, 0, 1);
-    const rem = Math.max(0, (targetMs - this.holdMs) / 1000).toFixed(1);
-    this.chargeRing = { active: true, nx, ny, prog, color, label };
-    setGestHUD(`${label} (${rem}s)…`, Math.round(prog * 100), true);
+async function refreshInlineQR() {
+  const box = $('sync-qr-inline');
+  const thumb = $('sync-qr-thumb');
+  if (!box || !thumb) return;
+  if (!STATE.roomCode) {
+    box.style.display = 'none';
+    return;
+  }
+  box.style.display = 'flex';
+  await renderQRCodeInto(thumb, buildRoomInviteUrl(STATE.roomCode), 96);
+}
 
-    if (this.holdMs >= targetMs) {
-      this.clearHold();
-      return true;
+async function openQRInviteModal() {
+  if (!STATE.roomCode) {
+    toast('Create or join a room first', 'warn');
+    return;
+  }
+  ensureQRInviteUI();
+  if ($('qr-modal-code')) $('qr-modal-code').textContent = STATE.roomCode;
+  qrModalEl.style.display = 'flex';
+  await renderQRCodeInto($('qr-modal-canvas'), buildRoomInviteUrl(STATE.roomCode), 220);
+}
+
+/* =========================================================================
+   0C. 1-TAP REJOIN LAST ROOM CHIP IN STARTUP LOBBY
+   ========================================================================= */
+function renderRejoinLastRoomBar() {
+  const old = $('lobby-rejoin-bar');
+  if (old) old.remove();
+
+  const urlRoom = new URLSearchParams(window.location.search).get('room');
+  const rec = getValidLastRoom();
+  if (!rec || (urlRoom && urlRoom.trim().toUpperCase() !== rec.code)) return;
+
+  const nameBar = document.querySelector('.lobby-name-bar');
+  if (!nameBar || !nameBar.parentElement) return;
+
+  const bar = document.createElement('div');
+  bar.id = 'lobby-rejoin-bar';
+  bar.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;border-radius:14px;background:rgba(34,211,238,0.10);border:1px solid rgba(34,211,238,0.38);';
+  const roleLabel = rec.role === 'host' ? 'Host' : `Viewer (${DEV_LABELS[rec.viewerDevice] || 'Phone'})`;
+  bar.innerHTML = `
+    <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+      <span class="badge cyan">Recent Room</span>
+      <span class="mono" style="font-size:13px;font-weight:700;letter-spacing:0.12em;color:#fff;">${escapeHtml(rec.code)}</span>
+      <span class="muted">as ${escapeHtml(roleLabel)}</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;">
+      <button id="btn-rejoin-last" class="btn sm primary" type="button">Rejoin ${escapeHtml(rec.code)}</button>
+      <button id="btn-rejoin-dismiss" class="btn sm icon-only" type="button" aria-label="Dismiss">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+  `;
+  nameBar.parentElement.insertBefore(bar, nameBar.nextSibling);
+
+  $('btn-rejoin-dismiss')?.addEventListener('click', () => {
+    writeJSONStorage(localStorage, LAST_ROOM_KEY, null);
+    bar.remove();
+  });
+
+  $('btn-rejoin-last')?.addEventListener('click', async () => {
+    if (rec.role === 'host' && rec.hostDeviceId) {
+      setTabDeviceId(rec.hostDeviceId);
+    } else if (rec.viewerDevice) {
+      selectViewerDeviceTile(rec.viewerDevice);
     }
+    if ($('inp-lobby-code')) $('inp-lobby-code').value = rec.code;
+    await joinViewerRoom({ restoreSceneIfHost: true });
+  });
+}
+
+/* =========================================================================
+   1. PER-DEVICE ROOM IDENTITY, JOINED ROSTER & FIREBASE / LOCAL SYNC
+   ========================================================================= */
+const SYNC_THROTTLE_MS = 110;
+let fbDb = null, fbFns = null, fbUnsubRoom = null, fbUnsubPeers = null, syncTimer = null, hbTimer = null;
+let lastSyncSentTs = 0, lastSyncSignature = '';
+let voiceHudTimer = null, lastVoiceHudSentTs = 0, pendingVoiceHud = null;
+let knownPeers = new Map(), peersReady = false;
+let localBus = null;
+const localRooms = new Map();
+
+try {
+  if (typeof BroadcastChannel !== 'undefined') {
+    localBus = new BroadcastChannel('charuco_syncar_pro_v2');
+    localBus.onmessage = (ev) => handleLocalBus(ev.data);
+  }
+} catch (_) {}
+
+const getAppId = () => typeof __app_id !== 'undefined' ? __app_id : 'charuco-syncar-pro';
+const roomDocRef = (code) => fbFns.doc(fbDb, 'artifacts', getAppId(), 'public', 'data', 'rooms', code);
+const peersColRef = () => fbFns.collection(fbDb, 'artifacts', getAppId(), 'public', 'data', 'room_participants');
+const peerDocRef = (code, devId) => fbFns.doc(fbDb, 'artifacts', getAppId(), 'public', 'data', 'room_participants', `${code}_${devId}`);
+
+async function ensureFirebase() {
+  if (fbDb && STATE.userId) return true;
+  if (typeof __firebase_config === 'undefined' || !__firebase_config) return false;
+  try {
+    const [appM, authM, fsM] = await Promise.all([
+      import('https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js'),
+      import('https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js'),
+      import('https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js')
+    ]);
+    const cfg = typeof __firebase_config === 'string' ? JSON.parse(__firebase_config) : __firebase_config;
+    const app = appM.initializeApp(cfg), auth = authM.getAuth(app);
+    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) await authM.signInWithCustomToken(auth, __initial_auth_token);
+    else await authM.signInAnonymously(auth);
+    if (!auth.currentUser) return false;
+    STATE.userId = auth.currentUser.uid;
+    fbDb = fsM.getFirestore(app); fbFns = fsM;
+    if ($('sync-status')) { $('sync-status').textContent = 'Cloud Connected'; $('sync-status').className = 'badge ok'; }
+    return true;
+  } catch (_) {
+    toast('Cloud unavailable — using local sync', 'warn');
     return false;
   }
+}
 
-  decayHoldIfStale(now) {
-    if (this.holdKey && (now - this.holdLastSeenTs) > HOLD_GRACE_MS) this.clearHold();
+function readDeviceName() {
+  const raw = ($('inp-lobby-name')?.value || '').trim();
+  STATE.deviceName = raw || detectFriendlyDeviceName();
+  if ($('inp-lobby-name')) $('inp-lobby-name').value = STATE.deviceName;
+  saveUserPrefs();
+  return STATE.deviceName;
+}
+
+function renderParticipants(list) {
+  const sorted = [...list].sort((a, b) => (a.role === 'host' ? -1 : b.role === 'host' ? 1 : (a.deviceName || '').localeCompare(b.deviceName || '')));
+  STATE.participants = sorted;
+  const next = new Map();
+  sorted.forEach((p) => next.set(p.deviceId, p));
+  if (peersReady) {
+    next.forEach((p, id) => { if (id !== STATE.deviceId && !knownPeers.has(id)) toast(`${p.deviceName || 'Device'} joined`, 'ok'); });
+    knownPeers.forEach((p, id) => { if (id !== STATE.deviceId && !next.has(id)) toast(`${p.deviceName || 'Device'} left`, 'warn'); });
+  } else peersReady = true;
+  knownPeers = next;
+
+  const cnt = Math.max(1, sorted.length);
+  if ($('dev-count')) $('dev-count').textContent = `${cnt} online`;
+  setBtnLabel($('badge-peers'), `${cnt}`);
+  const box = $('dev-list');
+  if (!box) return;
+  box.innerHTML = sorted.length ? sorted.map((p) => {
+    const me = p.deviceId === STATE.deviceId, h = p.role === 'host';
+    const ic = h ? '👑' : (DEV_ICONS[p.deviceType] || '📱');
+    return `<div class="obj-item ${me ? 'sel' : ''}">
+      <span class="obj-name">${ic} <b>${escapeHtml(p.deviceName || 'Device')}</b>${me ? ' <span style="color:var(--hi)">(You)</span>' : ''}</span>
+      <div class="row">
+        <span class="badge ${h ? 'cyan' : 'ok'}">${h ? 'HOST' : 'VIEWER'} • ${escapeHtml(DEV_LABELS[p.deviceType] || 'Device')}</span>
+        <span class="badge">${escapeHtml(MODE_NAMES[p.mode] || '3D View')}</span>
+      </div>
+    </div>`;
+  }).join('') : '<div class="muted">Waiting for devices…</div>';
+}
+
+function applyRoleAndDeviceUI() {
+  const viewer = !isHost();
+  document.body.classList.toggle('role-viewer', viewer);
+  document.body.classList.toggle('no-vr', !canUseVR());
+  if ($('room-code-disp')) $('room-code-disp').textContent = STATE.roomCode || 'LOCAL';
+  if ($('room-role-disp')) { $('room-role-disp').textContent = viewer ? 'VIEWER' : 'HOST'; $('room-role-disp').className = viewer ? 'badge ok' : 'badge cyan'; }
+  const devTxt = viewer ? (DEV_LABELS[STATE.viewerDevice] || 'Device') : 'All Features';
+  if ($('room-dev-disp')) $('room-dev-disp').textContent = `${STATE.deviceName} (${devTxt})`;
+  if ($('badge-room')) $('badge-room').textContent = `${STATE.roomCode} • ${viewer ? STATE.deviceName : 'Host'}`;
+
+  VoiceAI.ensureMounted();
+
+  if (viewer) {
+    STATE.gesturesOn = false; STATE.arScreenOn = false; STATE.simDragMode = 'orbit';
+    VoiceAI.stop();
+    SpatialOS.setVisible(false);
+    controls.enabled = (STATE.mode === 'sim');
+    window.selectDrawerTab('board');
+  } else {
+    window.selectDrawerTab('objects');
   }
+  updateVisibilityGate(); updateModeButtons(); updateGazeDotsUI(); updateDepthUI();
+  refreshInlineQR();
+}
 
-  checkAirSwipe(rx, now) {
-    if (now < this.swipeCooldownUntil) return 0;
-    this.swipeTrail.push({ x: rx, t: now });
-    while (this.swipeTrail.length && now - this.swipeTrail[0].t > 175) this.swipeTrail.shift();
-    if (this.swipeTrail.length < 3) return 0;
-    const first = this.swipeTrail[0], dt = (now - first.t) / 1000;
-    if (dt < 0.05) return 0;
-    const dx = rx - first.x;
-    if (Math.abs(dx) > 0.24 && Math.abs(dx / dt) > 1.25) {
-      this.swipeTrail = [];
-      this.swipeCooldownUntil = now + 800;
-      return dx > 0 ? 1 : -1;
-    }
-    return 0;
-  }
-
-  camNormToScreenNorm(nx, ny) {
-    if (STATE.mode !== 'ar') return { x: nx, y: ny };
-    const cw = ovCanvas.width || window.innerWidth;
-    const ch = ovCanvas.height || window.innerHeight;
-    const vw = STATE.lastTrackerRes.w || camVideo.videoWidth || cw;
-    const vh = STATE.lastTrackerRes.h || camVideo.videoHeight || ch;
-    const cs = Math.max(cw / vw, ch / vh);
-    const ox = (cw - vw * cs) * 0.5;
-    const oy = (ch - vh * cs) * 0.5;
-    return { x: clamp((nx * vw * cs + ox) / cw, 0, 1), y: clamp((ny * vh * cs + oy) / ch, 0, 1) };
-  }
-
-  run(video, now) {
-    if (!this.lm || !video || video.readyState < 2 || !isHost()) return;
-
-    const napping = (now - STATE.lastHandSeenTs) > 2000;
-    const throttled = STATE.liveFps < 28;
-    const interval = napping ? 330 : (throttled ? 95 : 55);
-    const nextBadge = napping ? 'Nap (3 FPS)' : (throttled ? 'Throttled' : 'Active');
-    if (STATE.handAiState !== nextBadge) { STATE.handAiState = nextBadge; updateHandAIUI(); }
-    if (now - STATE.lastHandRunTs < interval) return;
-    STATE.lastHandRunTs = now;
-
-    let ts = Math.round(now); if (ts <= this.lastTs) ts = this.lastTs + 1; this.lastTs = ts;
-    let res;
-    try { res = this.lm.detectForVideo(video, ts); } catch (_) { return; }
-
-    const rawHands = res?.landmarks || [];
-    const hands = rawHands.filter((lm) => this.isRealHand(lm));
-    STATE.lastHandLandmarks = hands;
-
-    if (STATE.handOcclOn && isARTrackingMode() && hands.length) {
-      handOcclGroup.visible = true;
-      const lm0 = hands[0], mir = STATE.facing === 'user', depth = 0.42;
-      const vH = 2 * depth * Math.tan((camera.fov * Math.PI) / 360), vW = vH * camera.aspect;
-      for (let i = 0; i < 21; i++) {
-        const nx = mir ? 1 - lm0[i].x : lm0[i].x;
-        handJointMeshes[i].position.set((nx - 0.5) * vW, (0.5 - lm0[i].y) * vH, -depth - (lm0[i].z || 0) * 0.25);
-        handJointMeshes[i].visible = true;
-      }
-    } else {
-      handOcclGroup.visible = false;
-    }
-
-    if (!hands.length) {
-      this.stableCand = 'IDLE'; this.stablePose = 'IDLE'; this.engaged = 'IDLE';
-      this.startObj = null; this.panelGrabbing = false; this.waitReleasePose = null;
-      this.swipeTrail = []; this.clearHold();
-      STATE.poseSoftLocked = false;
-      SpatialOS.clearHoverAndCursor();
-      SpatialOS.setDraggingVisual(false);
-      highlightGestureCard(null);
-      setGestHUD(activeHandMode === 'PANEL' ? '[PANEL] NO HAND' : '[OBJECT] NO HAND', 0, false);
-      return;
-    }
-    STATE.lastHandSeenTs = now;
-
-    if (!STATE.arScreenOn && activeHandMode === 'PANEL') setHandControlMode('OBJECT', false);
-
-    const mir = STATE.facing === 'user';
-    const h0 = this.classify(hands[0]);
-    let rawDet = h0.g, rx = h0.cx, ry = h0.cy, rd = 0, palmSize = h0.palmSize;
-    let tipX = h0.ix, tipY = h0.iy, palmX = h0.px, palmY = h0.py, thumbX = h0.tx, thumbY = h0.ty;
-
-    if (hands.length >= 2) {
-      const h1 = this.classify(hands[1]);
-      const p0 = h0.g === 'PINCH' || h0.g === 'OK_PINCH';
-      const p1 = h1.g === 'PINCH' || h1.g === 'OK_PINCH';
-      if (p0 && p1) {
-        rawDet = 'TWO_HAND_PINCH';
-        rx = (h0.cx + h1.cx) * 0.5; ry = (h0.cy + h1.cy) * 0.5;
-        rd = Math.hypot(h0.cx - h1.cx, h0.cy - h1.cy);
-        palmSize = (h0.palmSize + h1.palmSize) * 0.5;
-      } else {
-        const chosen = h0.g !== 'IDLE' ? h0 : h1;
-        rawDet = chosen.g; rx = chosen.cx; ry = chosen.cy; palmSize = chosen.palmSize;
-        tipX = chosen.ix; tipY = chosen.iy; palmX = chosen.px; palmY = chosen.py;
-        thumbX = chosen.tx; thumbY = chosen.ty;
-      }
-    }
-    if (mir) { rx = 1 - rx; tipX = 1 - tipX; palmX = 1 - palmX; thumbX = 1 - thumbX; }
-
-    const pose = this.updateStablePose(rawDet, now);
-
-    if (now < this.modeLockoutUntil) {
-      SpatialOS.clearHoverAndCursor(); SpatialOS.setDraggingVisual(false);
-      this.panelGrabbing = false; this.engaged = 'IDLE'; this.clearHold();
-      setGestHUD(activeHandMode === 'PANEL' ? '[PANEL] READY…' : '[OBJECT] READY…', 0, false);
-      return;
-    }
-    if (this.waitReleasePose) {
-      if (rawDet === this.waitReleasePose || pose === this.waitReleasePose) {
-        SpatialOS.clearHoverAndCursor();
-        setGestHUD('RELEASE HAND TO CONTINUE', 0, false);
-        return;
-      }
-      this.waitReleasePose = null;
-    }
-
-    /* =======================================================================
-       GLOBAL HOST GESTURE: 👍 THUMBS UP (1.0s) -> WAKE AI VOICE + GREETING!
-       Works seamlessly in BOTH 🧊 OBJECT HANDS and 🪟 PANEL HANDS modes
-       ======================================================================= */
-    if (pose === 'THUMBS_UP') {
-      this.engaged = 'IDLE';
-      this.startObj = null;
-      this.panelGrabbing = false;
-      this.swipeTrail = [];
-      STATE.poseSoftLocked = false;
-      SpatialOS.clearHoverAndCursor();
-      SpatialOS.setDraggingVisual(false);
-      highlightGestureCard('THUMBS_UP');
-
-      if (window.isVoiceAIActive?.()) {
-        this.clearHold();
-        setGestHUD('👍 AI VOICE ALREADY LISTENING', 0, false);
-        return;
-      }
-      if (now < this.thumbsUpCooldownUntil) {
-        this.clearHold();
-        setGestHUD('👍 VOICE AI READY SOON…', 0, false);
-        return;
-      }
-
-      const fired = this.stepTimedHold('VOICE_WAKE', THUMBS_UP_HOLD_MS, thumbX, thumbY, '#22d3ee', '👍 START AI VOICE', now);
-      if (fired) {
-        playGlassClickFeedback(1180);
-        this.thumbsUpCooldownUntil = now + THUMBS_UP_COOLDOWN_MS;
-        this.waitReleasePose = 'THUMBS_UP';
-        window.startVoiceAIFromGesture?.();
-        setGestHUD('👍 AI VOICE STARTED!', 0, false);
-      }
-      return;
-    }
-
-    /* =======================================================================
-       MODE B: 🪟 PANEL HANDS (3D OBJECTS LOCKED OUT)
-       ======================================================================= */
-    if (activeHandMode === 'PANEL' && STATE.arScreenOn) {
-      this.engaged = 'IDLE';
-      this.startObj = null;
-      STATE.poseSoftLocked = false;
-
-      if (pose === 'INDEX_POINT') {
-        this.panelGrabbing = false; this.swipeTrail = []; this.clearHold();
-        SpatialOS.setDraggingVisual(false);
-
-        const scrTip = this.camNormToScreenNorm(tipX, tipY);
-        SpatialOS.aimWithIndexPoint(scrTip.x, scrTip.y, now);
-
-        if (SpatialOS.hasHoverButton()) {
-          const pct = Math.round(SpatialOS.getHoverHoldProgress() * 100);
-          highlightGestureCard('PANEL_CLICK');
-          setGestHUD(
-            SpatialOS.isInClickCooldown() ? '[PANEL] COOLDOWN…' : `[PANEL] ☝️ CLICKING: ${SpatialOS.getHoveredButtonLabel()}`,
-            pct,
-            !SpatialOS.isInClickCooldown() && !SpatialOS.isLatched()
-          );
-        } else {
-          highlightGestureCard('PANEL_CLICK');
-          setGestHUD('[PANEL] ☝️ POINT AT BUTTON', 0, false);
-        }
-        return;
-      }
-
-      SpatialOS.clearHoverAndCursor();
-
-      if (pose === 'OK_PINCH') {
-        this.swipeTrail = []; this.clearHold();
-        if (!this.panelGrabbing) {
-          this.panelGrabbing = true;
-          this.lastGrabPos = { x: palmX, y: palmY, palm: palmSize };
-          SpatialOS.setDraggingVisual(true);
-        } else {
-          const dx = (palmX - this.lastGrabPos.x) * 0.85;
-          const dy = -(palmY - this.lastGrabPos.y) * 0.65;
-          const dPalm = palmSize - this.lastGrabPos.palm;
-          const dz = Math.abs(dPalm) > 0.008 ? (-dPalm * 1.4) : 0;
-          this.lastGrabPos = { x: palmX, y: palmY, palm: palmSize };
-          SpatialOS.movePanelInSpace(dx, dy, dz);
-        }
-        highlightGestureCard('PANEL_DRAG');
-        setGestHUD('[PANEL] 👌 MOVING PANEL — RELEASE TO PARK', 0, false);
-        return;
-      }
-      if (this.panelGrabbing) {
-        this.panelGrabbing = false;
-        SpatialOS.setDraggingVisual(false);
-        toast('AR Panel parked at new spot!', 'ok');
-      }
-
-      if (pose === 'OPEN_PALM') {
-        this.clearHold();
-        const dir = this.checkAirSwipe(palmX, now);
-        if (dir !== 0) {
-          SpatialOS.nextPage(dir > 0 ? 1 : -1);
-          playGlassClickFeedback(1100);
-          highlightGestureCard('PANEL_SWIPE');
-          setGestHUD(dir > 0 ? '[PANEL] 👋 NEXT PAGE ▶' : '[PANEL] 👋 ◀ PREV PAGE', 0, false);
-          toast(`AR Panel: ${PAGE_TITLES[STATE.arPanelPage]}`, 'ok');
-          return;
-        }
-        highlightGestureCard('PANEL_SWIPE');
-        setGestHUD('[PANEL] 👋 SWIPE TO FLIP PAGE', 0, false);
-        return;
-      }
-      this.swipeTrail = [];
-
-      if (pose === 'PEACE') {
-        highlightGestureCard('PANEL_RESIZE');
-        const fired = this.stepTimedHold('PARK', PARK_HOLD_MS, palmX, palmY, '#fbbf24', '[PANEL] ✌️ PARK → OBJECT HANDS', now);
-        if (fired) {
-          playGlassClickFeedback(760);
-          setHandControlMode('OBJECT', true);
-          this.modeLockoutUntil = now + MODE_SWITCH_LOCKOUT_MS;
-          this.waitReleasePose = 'PEACE';
-        }
-        return;
-      }
-
-      if (pose === 'FIST') {
-        highlightGestureCard('PANEL_DEPTH');
-        const fired = this.stepTimedHold('CLOSE', CLOSE_HOLD_MS, palmX, palmY, '#fb7185', '[PANEL] ✊ CLOSE AR PANEL', now);
-        if (fired) {
-          playGlassClickFeedback(580);
-          toggleARScreen();
-          this.modeLockoutUntil = now + MODE_SWITCH_LOCKOUT_MS;
-          this.waitReleasePose = 'FIST';
-        }
-        return;
-      }
-
-      this.decayHoldIfStale(now);
-      if (!this.chargeRing.active) {
-        highlightGestureCard(null);
-        setGestHUD('[PANEL] ☝️ CLICK · 👌 MOVE · ✌️ PARK · ✊ CLOSE · 👍 AI', 0, false);
-      }
-      return;
-    }
-
-    /* =======================================================================
-       MODE A: 🧊 OBJECT HANDS (AR PANEL LOCKED OUT)
-       ======================================================================= */
-    this.panelGrabbing = false;
-    this.swipeTrail = [];
-    SpatialOS.clearHoverAndCursor();
-    SpatialOS.setDraggingVisual(false);
-
-    if (pose === 'OPEN_PALM') {
-      this.engaged = 'IDLE'; this.startObj = null; STATE.poseSoftLocked = false;
-      if (this.holdKey !== 'SUMMON') {
-        this.holdKey = 'SUMMON'; this.holdMs = 0; this.holdLastTickTs = now;
-      }
-      const dtMs = clamp(now - (this.holdLastTickTs || now), 0, 120);
-      this.holdLastTickTs = now; this.holdLastSeenTs = now; this.holdMs += dtMs;
-
-      if (this.holdMs > 320) {
-        const eff = this.holdMs - 320, need = SUMMON_HOLD_MS - 320;
-        const prog = clamp(eff / need, 0, 1);
-        const rem = Math.max(0, (SUMMON_HOLD_MS - this.holdMs) / 1000).toFixed(1);
-        const lbl = STATE.arScreenOn ? '[OBJECT] 🖐️ FOCUS PANEL HANDS' : '[OBJECT] 🖐️ SUMMON AR PANEL';
-        this.chargeRing = { active: true, nx: palmX, ny: palmY, prog, color: '#34d399', label: lbl };
-        highlightGestureCard('PANEL_SUMMON');
-        setGestHUD(`${lbl} (${rem}s)…`, Math.round(prog * 100), true);
-
-        if (this.holdMs >= SUMMON_HOLD_MS) {
-          this.clearHold();
-          playGlassClickFeedback(1050);
-          if (!STATE.arScreenOn) toggleARScreen();
-          else setHandControlMode('PANEL', true);
-          this.modeLockoutUntil = now + MODE_SWITCH_LOCKOUT_MS;
-          this.waitReleasePose = 'OPEN_PALM';
-        }
-      } else {
-        this.chargeRing.active = false;
-        highlightGestureCard('PALM');
-        setGestHUD('[OBJECT] 🖐️ RELEASED', 0, false);
-      }
-      return;
-    }
-    this.decayHoldIfStale(now);
-
-    const sel = getSelectedObj();
-    if (!sel) {
-      setGestHUD('[OBJECT] NO 3D OBJECT — HOLD 👍 FOR VOICE AI', 0, false);
-      return;
-    }
-
-    const objGesture = (pose === 'OK_PINCH') ? 'PINCH' : pose;
-
-    if (objGesture === 'IDLE' || objGesture === 'INDEX_POINT') {
-      if (this.engaged !== 'IDLE') { this.engaged = 'IDLE'; this.startObj = null; STATE.poseSoftLocked = false; }
-      highlightGestureCard(null);
-      setGestHUD(
-        STATE.mode === 'sim'
-          ? '[OBJECT] 🤏 ROT · ✌️ SCALE · ✊ MOVE · 👍 AI VOICE'
-          : '[OBJECT] 🤏 MOVE · ✊ ROT/H · ✌️ SCALE · 👍 AI VOICE',
-        0, false
-      );
-      return;
-    }
-
-    if (objGesture !== this.engaged) {
-      this.engaged = objGesture;
-      this.ax = rx; this.ay = ry; this.ad = Math.max(0.05, rd);
-      this.sx = rx; this.sy = ry; this.sd = this.ad;
-      this.prevSx = rx; this.prevSy = ry;
-      if (STATE.mode === 'sim') bakeAutoSpinIfNeeded(sel);
-      this.startObj = { ...sel };
-      STATE.poseSoftLocked = isARTrackingMode() && STATE.hasSmoothPose;
-    }
-
-    this.sx += (rx - this.sx) * 0.36;
-    this.sy += (ry - this.sy) * 0.36;
-    if (rd > 0) this.sd += (rd - this.sd) * 0.36;
-    const stepX = this.sx - this.prevSx, stepY = this.sy - this.prevSy;
-    this.prevSx = this.sx; this.prevSy = this.sy;
-
-    const dx = this.sx - this.ax, dy = this.sy - this.ay, s0 = this.startObj;
-    let chg = false;
-
-    if (STATE.mode === 'sim') {
-      if (this.engaged === 'PINCH') {
-        rotateObjectCameraRelative(sel, stepX * 5.2, stepY * 4.6, 0);
-        highlightGestureCard('PINCH');
-        setGestHUD(`[OBJECT] 🤏 3D ROT (${Math.round(sel.rx)}°, ${Math.round(sel.ry)}°)`, 0, false);
-        chg = true;
-      } else if (this.engaged === 'TWO_HAND_PINCH') {
-        sel.sc = clamp(+(s0.sc * (this.sd / this.ad)).toFixed(2), 0.3, 2.5);
-        highlightGestureCard('PEACE');
-        setGestHUD(`[OBJECT] 🤏↔🤏 SCALE ${sel.sc.toFixed(2)}x`, 0, false);
-        chg = true;
-      } else if (this.engaged === 'PEACE') {
-        sel.sc = clamp(+(s0.sc - dy * 2.4).toFixed(2), 0.3, 2.5);
-        highlightGestureCard('PEACE');
-        setGestHUD(`[OBJECT] ✌️ SCALE ${sel.sc.toFixed(2)}x`, 0, false);
-        chg = true;
-      } else if (this.engaged === 'FIST') {
-        sel.px = clamp(Math.round(s0.px + dx * 220), -150, 150);
-        sel.pz = clamp(Math.round(s0.pz + dy * 170), -120, 120);
-        highlightGestureCard('FIST');
-        setGestHUD(`[OBJECT] ✊ MOVE (${sel.px}, ${sel.pz} mm)`, 0, false);
-        chg = true;
-      }
-    } else {
-      if (this.engaged === 'PINCH') {
-        sel.px = clamp(Math.round(s0.px + dx * 240), -150, 150);
-        sel.pz = clamp(Math.round(s0.pz + dy * 170), -120, 120);
-        highlightGestureCard('PINCH');
-        setGestHUD(`[OBJECT] 🤏 MOVE (${sel.px}, ${sel.pz} mm)`, 0, false);
-        chg = true;
-      } else if (this.engaged === 'FIST') {
-        sel.ry = wrapDeg(s0.ry + dx * 360);
-        sel.py = clamp(Math.round(s0.py - dy * 180), 0, 160);
-        highlightGestureCard('FIST');
-        setGestHUD(`[OBJECT] ✊ ROT ${sel.ry}° / H ${sel.py} mm`, 0, false);
-        chg = true;
-      } else if (this.engaged === 'PEACE') {
-        sel.sc = clamp(+(s0.sc - dy * 2.3).toFixed(2), 0.3, 2.5);
-        highlightGestureCard('PEACE');
-        setGestHUD(`[OBJECT] ✌️ SCALE ${sel.sc.toFixed(2)}x`, 0, false);
-        chg = true;
-      } else if (this.engaged === 'TWO_HAND_PINCH') {
-        sel.sc = clamp(+(s0.sc * (this.sd / this.ad)).toFixed(2), 0.3, 2.5);
-        highlightGestureCard('PEACE');
-        setGestHUD(`[OBJECT] 🤏↔🤏 SCALE ${sel.sc.toFixed(2)}x`, 0, false);
-        chg = true;
-      }
-    }
-
-    if (chg) { syncSlidersFromSelected(); hooks.syncRoomState(); }
+async function sendParticipantHeartbeat() {
+  if (!STATE.roomCode) return;
+  const reportedMode = isIOSSpatialActive() ? 'ios_xr' : STATE.mode;
+  const entry = {
+    roomCode: STATE.roomCode, deviceId: STATE.deviceId, deviceName: STATE.deviceName,
+    deviceType: isHost() ? 'host' : STATE.viewerDevice, role: STATE.role, mode: reportedMode, lastSeen: Date.now()
+  };
+  if (fbDb && STATE.userId) {
+    try { await fbFns.setDoc(peerDocRef(STATE.roomCode, STATE.deviceId), entry); } catch (_) {}
+  } else {
+    const room = localRooms.get(STATE.roomCode) || { peers: new Map() };
+    room.peers.set(entry.deviceId, entry);
+    localRooms.set(STATE.roomCode, room);
+    renderParticipants(Array.from(room.peers.values()));
+    if (localBus) localBus.postMessage({ type: 'peer_hb', entry });
   }
 }
 
-export const handEngine = new HandGestureEngine();
-
-export async function toggleGestures() {
-  if (!isHost() || STATE.handLoading) return;
-  if (STATE.gesturesOn) {
-    STATE.gesturesOn = false;
-    handEngine.reset();
-    if (STATE.mode === 'sim') {
-      stopCameraStream();
-      ovCtx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
+function startHeartbeat() {
+  clearInterval(hbTimer);
+  sendParticipantHeartbeat();
+  hbTimer = setInterval(() => {
+    sendParticipantHeartbeat();
+    if (!fbDb && STATE.roomCode) {
+      const room = localRooms.get(STATE.roomCode);
+      if (room) {
+        const now = Date.now();
+        room.peers.forEach((p, id) => { if (id !== STATE.deviceId && now - (p.lastSeen || 0) > 25000) room.peers.delete(id); });
+        renderParticipants(Array.from(room.peers.values()));
+      }
     }
-    updateHandAIUI();
+  }, 8000);
+}
+
+function handleLocalBus(msg) {
+  if (!msg || !STATE.roomCode) return;
+  if (msg.type === 'peer_hb' && msg.entry?.roomCode === STATE.roomCode) {
+    const room = localRooms.get(STATE.roomCode) || { peers: new Map() };
+    room.peers.set(msg.entry.deviceId, msg.entry);
+    localRooms.set(STATE.roomCode, room);
+    renderParticipants(Array.from(room.peers.values()));
+    if (isHost()) {
+      localBus.postMessage({
+        type: 'room_sync',
+        roomCode: STATE.roomCode,
+        boardConfig: STATE.boardConfig,
+        objects: serializableObjects(),
+        scanMap: STATE.scanMap,
+        voiceHud: STATE.voiceHud || null
+      });
+    }
+  } else if (msg.type === 'peer_leave' && msg.roomCode === STATE.roomCode) {
+    const room = localRooms.get(STATE.roomCode);
+    if (room) { room.peers.delete(msg.deviceId); renderParticipants(Array.from(room.peers.values())); }
+  } else if (msg.type === 'room_sync' && msg.roomCode === STATE.roomCode && !isHost()) {
+    applyRemoteRoomData(msg);
+  } else if (msg.type === 'voice_hud' && msg.roomCode === STATE.roomCode && !isHost()) {
+    if (msg.voiceHud) VoiceAI.applyRemoteVoiceHud?.(msg.voiceHud);
+  }
+}
+
+function boardConfigDiffers(remoteCfg, localCfg) {
+  if (!remoteCfg || !localCfg) return true;
+  return (
+    Math.abs((Number(remoteCfg.sheetW_mm) || 297) - (Number(localCfg.sheetW_mm) || 297)) > 0.05 ||
+    Math.abs((Number(remoteCfg.sheetH_mm) || 210) - (Number(localCfg.sheetH_mm) || 210)) > 0.05 ||
+    Math.abs((Number(remoteCfg.squareMM) || 40) - (Number(localCfg.squareMM) || 40)) > 0.05 ||
+    Math.abs((Number(remoteCfg.markerMM) || 30) - (Number(localCfg.markerMM) || 30)) > 0.05
+  );
+}
+
+function applyRemoteRoomData(d, { silentBoardToast = false } = {}) {
+  if (d.boardConfig && boardConfigDiffers(d.boardConfig, STATE.boardConfig)) {
+    applyBoardConfig(d.boardConfig, { broadcast: false });
+    if (!silentBoardToast) {
+      toast(`Board synced: ${(STATE.boardConfig.sheetW_mm / 10).toFixed(1)}×${(STATE.boardConfig.sheetH_mm / 10).toFixed(1)} cm (${STATE.boardConfig.markerCount} markers)`, 'ok');
+    }
+  }
+  if (d.scanMap) {
+    const sm = typeof d.scanMap === 'string' ? JSON.parse(d.scanMap) : d.scanMap;
+    if (sm && sm.updatedAt !== STATE.scanMap.updatedAt) { STATE.scanMap = sm; rebuildAnchorDots(); }
+  }
+  if (d.objects) {
+    const arr = typeof d.objects === 'string' ? JSON.parse(d.objects) : d.objects;
+    if (Array.isArray(arr)) {
+      STATE.objects = arr.slice(0, MAX_OBJECTS);
+      if (STATE.objects.length && !STATE.objects.some((o) => o.id === STATE.selectedId)) {
+        STATE.selectedId = STATE.objects[0].id;
+      }
+      reconcileSceneObjects();
+      renderObjList();
+      syncSlidersFromSelected();
+    }
+  }
+  if (!isHost() && d.voiceHud) {
+    try {
+      const vh = typeof d.voiceHud === 'string' ? JSON.parse(d.voiceHud) : d.voiceHud;
+      if (vh) VoiceAI.applyRemoteVoiceHud?.(vh);
+    } catch (_) {}
+  }
+}
+
+const serializableObjects = () => STATE.objects.map((o) => ({ ...o, fileData: o.localOnly ? null : o.fileData }));
+
+function flushRoomSync() {
+  if (!isHost() || !STATE.roomCode) return;
+  const objs = serializableObjects();
+  const objectsStr = JSON.stringify(objs);
+  const scanMapStr = JSON.stringify(STATE.scanMap);
+  const boardSig = `${STATE.boardConfig.sheetW_mm}|${STATE.boardConfig.sheetH_mm}|${STATE.boardConfig.squareMM}|${STATE.boardConfig.markerMM}`;
+  const sig = `${STATE.roomCode}|${boardSig}|${objectsStr}|${scanMapStr}`;
+  if (sig === lastSyncSignature) return;
+
+  lastSyncSignature = sig;
+  lastSyncSentTs = performance.now();
+
+  const payload = {
+    hostDeviceId: STATE.deviceId, hostName: STATE.deviceName,
+    boardConfig: STATE.boardConfig, objects: objectsStr,
+    scanMap: scanMapStr, updatedAt: Date.now()
+  };
+  if (fbDb && STATE.userId) fbFns.setDoc(roomDocRef(STATE.roomCode), payload, { merge: true }).catch(() => {});
+  else if (localBus) localBus.postMessage({ type: 'room_sync', roomCode: STATE.roomCode, boardConfig: STATE.boardConfig, objects: objs, scanMap: STATE.scanMap, voiceHud: STATE.voiceHud || null });
+}
+
+function syncRoomState() {
+  if (!isHost() || !STATE.roomCode) return;
+  const elapsed = performance.now() - lastSyncSentTs;
+  if (elapsed >= SYNC_THROTTLE_MS) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+    flushRoomSync();
+  } else if (!syncTimer) {
+    syncTimer = setTimeout(() => {
+      syncTimer = null;
+      flushRoomSync();
+    }, SYNC_THROTTLE_MS - elapsed);
+  }
+}
+
+function flushVoiceHudPayload() {
+  if (!isHost() || !STATE.roomCode || !pendingVoiceHud) return;
+  const vh = pendingVoiceHud;
+  pendingVoiceHud = null;
+  lastVoiceHudSentTs = performance.now();
+  if (fbDb && STATE.userId) {
+    fbFns.setDoc(roomDocRef(STATE.roomCode), { voiceHud: vh }, { merge: true }).catch(() => {});
+  } else if (localBus) {
+    localBus.postMessage({ type: 'voice_hud', roomCode: STATE.roomCode, voiceHud: vh });
+  }
+}
+
+function syncVoiceHud(hudPayload, { immediate = false } = {}) {
+  STATE.voiceHud = hudPayload;
+  if (!isHost() || !STATE.roomCode) return;
+  pendingVoiceHud = hudPayload;
+  clearTimeout(voiceHudTimer);
+  const elapsed = performance.now() - lastVoiceHudSentTs;
+  if (immediate || elapsed >= 450) {
+    flushVoiceHudPayload();
+  } else {
+    voiceHudTimer = setTimeout(flushVoiceHudPayload, Math.max(80, 450 - elapsed));
+  }
+}
+
+function subscribeRoom(code) {
+  if (fbUnsubRoom) fbUnsubRoom();
+  if (fbUnsubPeers) fbUnsubPeers();
+  fbUnsubRoom = fbFns.onSnapshot(roomDocRef(code), (snap) => {
+    if (!snap.exists() || isHost()) return;
+    try { applyRemoteRoomData(snap.data()); } catch (_) {}
+  }, (err) => toast('Room sync error: ' + err.message, 'err'));
+
+  fbUnsubPeers = fbFns.onSnapshot(peersColRef(), (qSnap) => {
+    const now = Date.now(), active = [];
+    qSnap.forEach((docSnap) => {
+      const p = docSnap.data();
+      if (p && p.roomCode === STATE.roomCode && now - (p.lastSeen || 0) < 35000) active.push(p);
+    });
+    renderParticipants(active);
+  }, (err) => toast('Devices sync error: ' + err.message, 'err'));
+}
+
+async function createHostRoom() {
+  readDeviceName();
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const code = Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+  STATE.role = 'host'; STATE.roomCode = code;
+  lastSyncSignature = '';
+  knownPeers.clear(); peersReady = false;
+
+  if (await ensureFirebase()) {
+    try {
+      await fbFns.setDoc(roomDocRef(code), {
+        hostDeviceId: STATE.deviceId, hostName: STATE.deviceName,
+        boardConfig: STATE.boardConfig, objects: JSON.stringify(serializableObjects()),
+        scanMap: JSON.stringify(STATE.scanMap), voiceHud: STATE.voiceHud || null, updatedAt: Date.now()
+      });
+      subscribeRoom(code);
+      toast(`Host Room ${code} created!`, 'ok');
+    } catch (err) { toast('Cloud room error: ' + err.message, 'err'); return; }
+  } else {
+    if ($('sync-status')) { $('sync-status').textContent = 'Local Multi-Tab'; $('sync-status').className = 'badge warn'; }
+    localRooms.set(code, { peers: new Map() });
+    toast(`Host Room ${code} ready (Local Mode)`, 'ok');
+  }
+  saveLastRoomRecord(code, 'host');
+  startHeartbeat();
+  STATE.inLobby = false;
+  $('entry-lobby').style.display = 'none';
+  applyRoleAndDeviceUI();
+}
+
+async function joinViewerRoom({ restoreSceneIfHost = false } = {}) {
+  readDeviceName();
+  const code = ($('inp-lobby-code')?.value || '').trim().toUpperCase();
+  if (code.length < 4) { toast('Enter a valid 6-character Room Code', 'warn'); return; }
+  STATE.viewerDevice = window.SELECTED_VIEWER_DEVICE || 'phone';
+  saveUserPrefs();
+  lastSyncSignature = '';
+  knownPeers.clear(); peersReady = false;
+
+  if (await ensureFirebase()) {
+    try {
+      const snap = await fbFns.getDoc(roomDocRef(code));
+      if (!snap.exists()) { toast(`Room "${code}" not found`, 'err'); return; }
+      const d = snap.data();
+      STATE.roomCode = code;
+      STATE.role = (d.hostDeviceId && d.hostDeviceId === STATE.deviceId) ? 'host' : 'viewer';
+      if (!isHost() || restoreSceneIfHost) {
+        try { applyRemoteRoomData(d, { silentBoardToast: isHost() }); } catch (_) {}
+      }
+      subscribeRoom(code);
+      toast(isHost() ? `Rejoined ${code} as Host` : `Joined ${code} as Viewer (${DEV_LABELS[STATE.viewerDevice]})`, 'ok');
+    } catch (err) { toast('Join failed: ' + err.message, 'err'); return; }
+  } else {
+    STATE.roomCode = code; STATE.role = 'viewer';
+    if ($('sync-status')) { $('sync-status').textContent = 'Local Multi-Tab'; $('sync-status').className = 'badge warn'; }
+    localRooms.set(code, { peers: new Map() });
+    toast(`Joined ${code} as Viewer (${DEV_LABELS[STATE.viewerDevice]})`, 'ok');
+  }
+  saveLastRoomRecord(code, STATE.role);
+  startHeartbeat();
+  STATE.inLobby = false;
+  $('entry-lobby').style.display = 'none';
+  applyRoleAndDeviceUI();
+}
+
+function cleanupPresence() {
+  clearInterval(hbTimer);
+  if (STATE.roomCode) {
+    if (fbDb && STATE.userId) fbFns.deleteDoc(peerDocRef(STATE.roomCode, STATE.deviceId)).catch(() => {});
+    else if (localBus) localBus.postMessage({ type: 'peer_leave', roomCode: STATE.roomCode, deviceId: STATE.deviceId });
+  }
+}
+
+async function leaveRoomToLobby() {
+  VoiceAI.stop();
+  if (WebXRStudio.isActive()) {
+    STATE.mode = 'sim';
+    await WebXRStudio.stop();
+  }
+  if (isIOSSpatialActive()) stopIOSSpatialXR();
+  cleanupPresence();
+  if (fbUnsubRoom) { fbUnsubRoom(); fbUnsubRoom = null; }
+  if (fbUnsubPeers) { fbUnsubPeers(); fbUnsubPeers = null; }
+  if (STATE.mode !== 'sim') switchToSim();
+  STATE.roomCode = null; STATE.inLobby = true;
+  lastSyncSignature = '';
+  knownPeers.clear(); peersReady = false;
+  window.setToolsPopover?.(false);
+  if (qrModalEl) qrModalEl.style.display = 'none';
+  renderRejoinLastRoomBar();
+  $('entry-lobby').style.display = 'flex';
+  toast('Returned to Room Lobby', 'warn');
+}
+window.addEventListener('pagehide', cleanupPresence);
+
+hooks.syncRoomState = syncRoomState;
+hooks.syncVoiceHud = syncVoiceHud;
+hooks.sendParticipantHeartbeat = sendParticipantHeartbeat;
+
+/* =========================================================================
+   2. UNIFIED SPATIAL XR & HYBRID DEPTH CONTROLS
+   ========================================================================= */
+const INFERNO_LABELS = { off: 'Inferno: OFF', pip: 'Inferno: PiP', split: 'Inferno: Split', overlay: 'Inferno: Overlay' };
+
+let btnModeXR = null;
+let btnTopDepth = null;
+let btnTopInferno = null;
+let badgeDepthStatus = null;
+let badgeXRStatus = null;
+let btnPanelDepth = null;
+let btnPanelXR = null;
+
+let iosBar = null;
+let iosStatusTxt = null;
+let btnIosDepth = null;
+
+function ensureIOSSpatialBar() {
+  if (iosBar) return;
+  iosBar = document.createElement('div');
+  iosBar.id = 'ios-spatial-bar';
+  iosBar.style.cssText = 'position:fixed;top:84px;left:50%;transform:translateX(-50%);z-index:38;display:none;flex-wrap:wrap;align-items:center;justify-content:center;gap:6px;padding:6px 10px;border-radius:14px;max-width:94vw;';
+
+  const qlBtnHtml = isIOSDevice()
+    ? '<button id="btn-ios-quicklook" class="btn sm indigo" type="button">Quick Look</button>'
+    : '';
+
+  iosBar.innerHTML = `
+    <span id="ios-xr-pill" class="mono" style="font-size:11px;font-weight:700;color:#67e8f9;padding:0 4px;">Spatial XR</span>
+    <button id="btn-ios-depth" class="btn sm" type="button">AI Depth</button>
+    ${qlBtnHtml}
+    <button id="btn-ios-rescan" class="btn sm" type="button">Re-Scan</button>
+    <button id="btn-ios-exit" class="btn sm danger" type="button">Exit</button>
+  `;
+  $('app-root')?.appendChild(iosBar);
+
+  iosStatusTxt = $('ios-xr-pill');
+  btnIosDepth = $('btn-ios-depth');
+
+  btnIosDepth?.addEventListener('click', toggleAIDepth);
+  $('btn-ios-quicklook')?.addEventListener('click', launchAppleQuickLookUSDZ);
+  $('btn-ios-rescan')?.addEventListener('click', resetIOSGyroHold);
+  $('btn-ios-exit')?.addEventListener('click', () => {
+    stopIOSSpatialXR();
+    toast('Exited Spatial XR Mode', 'info');
+  });
+}
+
+function updateIOSSpatialBarUI() {
+  if (!iosBar) return;
+  const st = getIOSGyroHoldStatus();
+  const show = st.active && STATE.mode === 'ar';
+  iosBar.style.display = show ? 'flex' : 'none';
+  if (!show) return;
+
+  if (iosStatusTxt) {
+    if (st.gyroHolding) {
+      iosStatusTxt.textContent = 'Gyro Hold (Off-Board)';
+      iosStatusTxt.style.color = '#fde68a';
+    } else if (STATE.arLocked) {
+      iosStatusTxt.textContent = st.imuHasFullQuat
+        ? `Board + Gyro (${STATE.markerCount})`
+        : `Board Locked (${STATE.markerCount})`;
+      iosStatusTxt.style.color = '#6ee7b7';
+    } else {
+      iosStatusTxt.textContent = 'Scan ChArUco Board…';
+      iosStatusTxt.style.color = '#67e8f9';
+    }
+  }
+  if (btnIosDepth) {
+    const aiOn = AIDepthEngine.isEnabled();
+    btnIosDepth.classList.toggle('active', aiOn);
+    btnIosDepth.textContent = AIDepthEngine.isLoading() ? 'Loading…' : (aiOn ? 'Depth: ON' : 'AI Depth');
+  }
+}
+
+async function safeSwitchToSim() {
+  window.setToolsPopover?.(false);
+  if (WebXRStudio.isActive()) {
+    STATE.mode = 'sim';
+    await WebXRStudio.stop();
+  }
+  if (isIOSSpatialActive()) stopIOSSpatialXR();
+  switchToSim();
+}
+
+async function safeStartARCam() {
+  window.setToolsPopover?.(false);
+  if (WebXRStudio.isActive()) {
+    STATE.mode = 'ar';
+    await WebXRStudio.stop();
+    return;
+  }
+  if (isIOSSpatialActive()) stopIOSSpatialXR();
+  await startARCam();
+}
+
+async function safeStartVRMode() {
+  window.setToolsPopover?.(false);
+  if (WebXRStudio.isActive()) {
+    STATE.mode = 'vr';
+    await WebXRStudio.stop();
+  }
+  if (isIOSSpatialActive()) stopIOSSpatialXR();
+  await startVRMode();
+}
+
+async function toggleSpatialXRMode() {
+  window.setToolsPopover?.(false);
+  if (WebXRStudio.isActive()) {
+    await WebXRStudio.stop();
+    updateDepthUI();
+    return;
+  }
+  if (isIOSSpatialActive()) {
+    stopIOSSpatialXR();
+    updateDepthUI();
+    toast('Exited Spatial XR Mode', 'info');
     return;
   }
 
-  // Silently unlock mobile speechSynthesis inside user click so 👍 Thumbs Up greeting plays smoothly!
-  window.unlockVoiceAudio?.();
+  const xrOk = await WebXRStudio.checkSupport();
+  if (xrOk) {
+    await WebXRStudio.start(stepSceneObjects);
+  } else {
+    ensureIOSSpatialBar();
+    await startIOSSpatialXR();
+  }
+  updateDepthUI();
+}
+
+function safeToggleOverlay() {
+  const prevSvg = $('btn-overlay')?.querySelector('svg')?.outerHTML || '';
+  toggleOverlay();
+  const btn = $('btn-overlay');
+  if (btn && prevSvg) {
+    btn.innerHTML = `${prevSvg}<span class="lbl">Overlay: ${STATE.overlayOn ? 'ON' : 'OFF'}</span>`;
+    btn.classList.toggle('active', STATE.overlayOn);
+  }
+}
+
+async function safeToggleGravity() {
+  const prevSvg = $('btn-gravity')?.querySelector('svg')?.outerHTML || '';
+  await toggleGravity();
+  const btn = $('btn-gravity');
+  if (btn && prevSvg) {
+    btn.innerHTML = `${prevSvg}<span class="lbl">Gravity: ${STATE.gravityOn ? 'ON' : 'OFF'}</span>`;
+    btn.classList.toggle('active', STATE.gravityOn);
+  }
+  updateToolsIndicator();
+}
+
+async function safeToggleGestures() {
+  await toggleGestures();
+  updateToolsIndicator();
+}
+
+function safeToggleARScreen() {
+  toggleARScreen();
+  updateToolsIndicator();
+}
+
+hooks.toggleOverlay = safeToggleOverlay;
+hooks.toggleGravity = safeToggleGravity;
+
+function mountHybridDepthUI() {
+  ensureIOSSpatialBar();
+  ensureQRInviteUI();
+
+  btnModeXR = $('btn-mode-xr');
+  btnTopDepth = $('btn-ai-depth');
+  btnTopInferno = $('btn-inferno-view');
+  badgeXRStatus = $('badge-xr-status');
+  btnPanelXR = $('btn-panel-xr');
+  badgeDepthStatus = $('badge-ai-depth');
+  btnPanelDepth = $('btn-panel-aidepth');
+
+  btnModeXR?.addEventListener('click', toggleSpatialXRMode);
+  btnTopDepth?.addEventListener('click', toggleAIDepth);
+  btnTopInferno?.addEventListener('click', cycleInfernoView);
+
+  bind('btn-panel-xr', 'click', toggleSpatialXRMode);
+  bind('btn-panel-quicklook', 'click', launchAppleQuickLookUSDZ);
+  bind('btn-panel-aidepth', 'click', toggleAIDepth);
+  bind('btn-depth-recal', 'click', () => AIDepthEngine.resetCalibration());
+
+  document.querySelectorAll('.inf-mode').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const mode = btn.dataset.inf || 'off';
+      if (mode !== 'off' && !AIDepthEngine.isEnabled()) {
+        await toggleAIDepth();
+        if (!AIDepthEngine.isEnabled()) return;
+      }
+      DepthOcclusion.setInfernoMode(mode);
+      updateDepthUI();
+    });
+  });
+
+  bind('sl-depth-bias', 'input', (e) => {
+    const v = parseFloat(e.target.value);
+    DepthOcclusion.setBiasCm(v);
+    if ($('val-depth-bias')) $('val-depth-bias').textContent = `${v >= 0 ? '+' : ''}${v.toFixed(1)} cm`;
+    saveUserPrefs();
+  });
+
+  bind('sl-depth-scale', 'input', (e) => {
+    const v = parseFloat(e.target.value);
+    AIDepthEngine.setManualScale(v);
+    if ($('val-depth-scale')) $('val-depth-scale').textContent = `${v.toFixed(2)}x`;
+    saveUserPrefs();
+  });
+
+  WebXRStudio.setStatusListener((st) => {
+    if (badgeXRStatus) {
+      if (st.active) {
+        badgeXRStatus.textContent = st.boardLocked ? 'ARCore Board SLAM' : (st.hasLiveDepth ? 'ARCore Depth Active' : 'ARCore SLAM Active');
+        badgeXRStatus.className = 'badge ok';
+      } else if (isIOSSpatialActive()) {
+        badgeXRStatus.textContent = 'iOS Spatial XR Active';
+        badgeXRStatus.className = 'badge ok';
+      } else if (st.supported) {
+        badgeXRStatus.textContent = 'ARCore Ready';
+        badgeXRStatus.className = 'badge cyan';
+      } else if (st.checked) {
+        badgeXRStatus.textContent = isIOSDevice() ? 'iOS Spatial Ready' : 'Spatial Gyro Ready';
+        badgeXRStatus.className = 'badge cyan';
+      }
+    }
+    if (btnPanelXR) {
+      const anySpatial = st.active || isIOSSpatialActive();
+      btnPanelXR.textContent = anySpatial
+        ? 'Exit Spatial XR'
+        : (st.supported ? 'Launch ARCore XR' : (isIOSDevice() ? 'Launch iOS Spatial XR' : 'Launch Spatial XR'));
+    }
+    updateDepthUI();
+  });
+
+  AIDepthEngine.setStatusListener((st) => {
+    if (badgeDepthStatus) {
+      badgeDepthStatus.textContent = st.text;
+      badgeDepthStatus.className = st.badgeClass;
+    }
+    if (btnTopDepth) {
+      setBtnLabel(btnTopDepth, st.loading ? st.text : (st.enabled ? 'AI Depth: ON' : 'AI Depth'));
+      btnTopDepth.classList.toggle('active', st.enabled || st.loading);
+    }
+    if (btnPanelDepth) {
+      btnPanelDepth.textContent = st.loading ? st.text : (st.enabled ? 'Disable AI Depth' : 'Enable AI Depth (~27MB)');
+    }
+    updateDepthUI();
+  });
+
+  WebXRStudio.checkSupport();
+}
+
+function updateDepthUI() {
+  const xrOn = WebXRStudio.isActive();
+  const iosOn = isIOSSpatialActive();
+  const aiOn = AIDepthEngine.isEnabled();
+  const inf = DepthOcclusion.getInfernoMode();
+
+  if (btnTopDepth) btnTopDepth.classList.toggle('hidden', xrOn);
+  if (btnTopInferno) {
+    btnTopInferno.classList.toggle('hidden', xrOn || !aiOn || STATE.mode !== 'ar');
+    setBtnLabel(btnTopInferno, INFERNO_LABELS[inf] || 'Inferno');
+    btnTopInferno.classList.toggle('active', inf !== 'off');
+  }
+  if (btnModeXR) {
+    btnModeXR.classList.toggle('active', xrOn || iosOn);
+  }
+  if (badgeXRStatus && iosOn && !xrOn) {
+    badgeXRStatus.textContent = 'iOS Spatial XR Active';
+    badgeXRStatus.className = 'badge ok';
+  }
+  if (btnPanelXR && !xrOn) {
+    btnPanelXR.textContent = iosOn
+      ? 'Exit Spatial XR'
+      : (WebXRStudio.isSupported() ? 'Launch ARCore XR' : (isIOSDevice() ? 'Launch iOS Spatial XR' : 'Launch Spatial XR'));
+  }
+  document.querySelectorAll('.inf-mode').forEach((b) => {
+    b.classList.toggle('active', b.dataset.inf === inf);
+  });
+  updateIOSSpatialBarUI();
+  updateToolsIndicator();
+}
+
+async function toggleAIDepth() {
+  if (AIDepthEngine.isLoading()) return;
+  if (WebXRStudio.isActive()) {
+    toast('ARCore Hardware Depth is already active in XR Mode!', 'info');
+    return;
+  }
+  if (!AIDepthEngine.isEnabled() && !isARTrackingMode()) {
+    await startARCam();
+    if (!isARTrackingMode()) return;
+  }
+  await AIDepthEngine.toggle();
+  updateDepthUI();
+}
+
+function cycleInfernoView() {
+  if (!AIDepthEngine.isEnabled()) return;
+  const next = DepthOcclusion.cycleInfernoMode();
+  updateDepthUI();
+  toast(INFERNO_LABELS[next] || 'Inferno updated', 'ok');
+}
+
+hooks.updateDepthUI = updateDepthUI;
+
+/* =========================================================================
+   3. UI BINDINGS & STAGE 1 ACTION BRIDGE
+   ========================================================================= */
+Object.assign(window.AR_ACTIONS, {
+  createHostRoom,
+  joinViewerRoom: () => joinViewerRoom({ restoreSceneIfHost: false }),
+  switchToSim: safeSwitchToSim,
+  startARCam: safeStartARCam,
+  startVRMode: safeStartVRMode,
+  setSimOrbit, setSimEdit, flipCam,
+  toggleOverlay: safeToggleOverlay,
+  toggleGravity: safeToggleGravity,
+  toggleGestures: safeToggleGestures,
+  toggleARScreen: safeToggleARScreen
+});
+
+bind('inp-lobby-name', 'change', () => readDeviceName());
+document.querySelectorAll('#lobby-dev-grid .dev-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    STATE.viewerDevice = btn.dataset.dev || 'phone';
+    saveUserPrefs();
+  });
+});
+
+const swBox = $('color-swatches');
+if (swBox) {
+  swBox.innerHTML = COLORS.map((c) => `<button type="button" class="swatch" data-col="${c}" style="background:${c}"></button>`).join('');
+  swBox.querySelectorAll('.swatch').forEach((s) => s.addEventListener('click', () => {
+    const sel = getSelectedObj(); if (!isHost() || !sel) return;
+    sel.color = s.dataset.col; reconcileSceneObjects(); renderObjList(); syncSlidersFromSelected(); syncRoomState();
+  }));
+}
+
+document.querySelectorAll('.preset-add').forEach((b) => b.addEventListener('click', () => {
+  const names = { gyro: 'Gyro-Core', pavilion: 'Pavilion', atom: 'Solar Atom', drone: 'Cyber Drone' };
+  addSceneObject({ kind: 'preset', modelId: b.dataset.preset, name: names[b.dataset.preset] || 'Model' });
+}));
+bind('btn-text3d', 'click', () => {
+  const inp = $('inp-text3d'), p = parseText3D(inp.value);
+  if (!p) { toast('Try: red sphere, glass cube, gold pyramid, table, rocket', 'warn'); return; }
+  addSceneObject({ kind: 'text3d', name: p.label, modelId: p.shape, spec: p, color: p.color, sc: p.sc, wf: p.wf, spin: false });
+  inp.value = '';
+});
+bind('inp-text3d', 'keydown', (e) => { if (e.key === 'Enter') $('btn-text3d')?.click(); });
+
+bind('inp-file3d', 'change', async (e) => {
+  const f = e.target.files?.[0]; e.target.value = '';
+  if (!f || !isHost()) return;
+  const ext = (f.name.split('.').pop() || '').toLowerCase();
+  if (!['glb', 'gltf', 'obj', 'stl'].includes(ext)) { toast('Use .glb, .gltf, .obj, or .stl', 'warn'); return; }
+  try {
+    const buf = await f.arrayBuffer();
+    const localOnly = buf.byteLength > MAX_SYNC_BYTES;
+    let fileData = null;
+    if (!localOnly) {
+      const bytes = new Uint8Array(buf); let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      fileData = btoa(bin);
+    }
+    const id = uidGen('mod');
+    if (localOnly) localBlobCache.set(id, buf);
+    addSceneObject({ id, kind: 'custom_file', name: f.name.slice(0, 22), modelId: ext, fileExt: ext, fileData, localOnly, spin: false });
+  } catch (_) { toast('Failed to load 3D file', 'err'); }
+});
+
+bind('btn-url3d', 'click', () => {
+  const inp = $('inp-url3d'), url = (inp.value || '').trim();
+  if (!/^https?:\/\//i.test(url)) { toast('Enter a valid https:// 3D URL', 'warn'); return; }
+  const clean = url.split('?')[0], ext = (clean.split('.').pop() || 'glb').toLowerCase();
+  if (!['glb', 'gltf', 'obj', 'stl'].includes(ext)) { toast('URL must end in .glb, .gltf, .obj, or .stl', 'warn'); return; }
+  addSceneObject({ kind: 'custom_url', name: (clean.split('/').pop() || 'URL Model').slice(0, 22), modelId: ext, url, fileExt: ext, spin: false });
+  inp.value = '';
+});
+
+['px', 'py', 'pz', 'rx', 'ry', 'rz', 'sc'].forEach((k) => {
+  bind('sl-' + k, 'input', (e) => {
+    const sel = getSelectedObj(); if (!isHost() || !sel) return;
+    sel[k] = parseFloat(e.target.value);
+    syncSlidersFromSelected(); syncRoomState();
+  });
+});
+bind('sl-fov', 'input', (e) => {
+  STATE.fovDeg = parseInt(e.target.value, 10);
+  $('val-fov').textContent = `${STATE.fovDeg}°`;
+  updateCameraProjection();
+  saveUserPrefs();
+});
+bind('btn-spin', 'click', () => { const s = getSelectedObj(); if (!isHost() || !s) return; s.spin = !s.spin; syncSlidersFromSelected(); syncRoomState(); });
+bind('btn-wire', 'click', () => { const s = getSelectedObj(); if (!isHost() || !s) return; s.wf = !s.wf; reconcileSceneObjects(); syncSlidersFromSelected(); syncRoomState(); });
+bind('btn-explode', 'click', () => { const s = getSelectedObj(); if (!isHost() || !s) return; s.ex = s.ex > 0.5 ? 0 : 1; syncSlidersFromSelected(); syncRoomState(); });
+bind('btn-obj-reset', 'click', () => { const s = getSelectedObj(); if (!isHost() || !s) return; Object.assign(s, { px: 0, py: 0, pz: 0, rx: 0, ry: 0, rz: 0, sc: 1, ex: 0 }); syncSlidersFromSelected(); syncRoomState(); });
+
+document.querySelectorAll('.board-preset').forEach((b) => b.addEventListener('click', () => {
+  if (!isHost()) return;
+  if (applyBoardConfig({ sheetW_mm: parseFloat(b.dataset.w) * 10, sheetH_mm: parseFloat(b.dataset.h) * 10 })) {
+    saveHostBoardPref();
+    toast(`Board set to ${b.textContent} (Saved)`, 'ok');
+  }
+}));
+bind('btn-apply-board', 'click', () => {
+  if (!isHost()) return;
+  const w = parseFloat($('inp-bw').value), h = parseFloat($('inp-bh').value);
+  if (applyBoardConfig({ sheetW_mm: w * 10, sheetH_mm: h * 10 })) {
+    saveHostBoardPref();
+    toast(`Board saved (${STATE.boardConfig.cols}×${STATE.boardConfig.rows})`, 'ok');
+  }
+});
+bind('btn-print-board', 'click', printExactBoard);
+bind('btn-fs-board', 'click', () => {
+  refreshFullscreenSVG();
+  const m = $('fullscreen-board-modal'); m.style.display = 'flex';
+  m.requestFullscreen?.().catch(() => {});
+});
+bind('btn-close-fs', 'click', () => {
+  $('fullscreen-board-modal').style.display = 'none';
+  if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+});
+bind('btn-dl-svg', 'click', () => {
+  const blob = new Blob([generateCharucoSVG(STATE.boardConfig, true)], { type: 'image/svg+xml;charset=utf-8' });
+  const url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = `SpatialSync_Board_${STATE.boardConfig.sheetW_mm.toFixed(0)}x${STATE.boardConfig.sheetH_mm.toFixed(0)}mm.svg`;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast('Downloaded Vector SVG', 'ok');
+});
+bind('btn-dl-png', 'click', () => {
+  const a = document.createElement('a');
+  a.href = masterBoardCanvas.toDataURL('image/png');
+  a.download = `SpatialSync_Board_${STATE.boardConfig.sheetW_mm.toFixed(0)}x${STATE.boardConfig.sheetH_mm.toFixed(0)}mm.png`;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  toast('Downloaded PNG', 'ok');
+});
+
+bind('btn-scan-toggle', 'click', () => { STATE.scanActive = !STATE.scanActive; $('btn-scan-toggle').textContent = STATE.scanActive ? 'Pause Scan' : 'Start 360° Scan'; });
+bind('btn-scan-reset', 'click', () => { STATE.scanActive = false; STATE.scanMap = { sectors: Array(8).fill(false), anchors: [], updatedAt: Date.now() }; rebuildAnchorDots(); renderRadarSVG(); syncRoomState(); });
+bind('btn-map-sync', 'click', () => { syncRoomState(); toast('360° Map synced to room', 'ok'); });
+bind('btn-panel-gravity', 'click', safeToggleGravity);
+
+bind('btn-copy-code', 'click', () => { if (STATE.roomCode) copyText(STATE.roomCode, 'Room Code'); });
+bind('btn-copy-link', 'click', () => {
+  if (!STATE.roomCode) return;
+  copyText(buildRoomInviteUrl(STATE.roomCode), 'Invite Link');
+});
+bind('btn-room-leave', 'click', leaveRoomToLobby);
+bind('sl-vr-ipd', 'input', (e) => {
+  STATE.ipdMm = Number(e.target.value);
+  stereoCam.eyeSep = STATE.ipdMm * 0.001;
+  if ($('val-vr-ipd')) $('val-vr-ipd').textContent = `${STATE.ipdMm} mm`;
+  saveUserPrefs();
+});
+
+bind('btn-panel-gestures', 'click', safeToggleGestures);
+bind('btn-hand-occl', 'click', () => {
+  STATE.handOcclOn = !STATE.handOcclOn;
+  $('btn-hand-occl').textContent = `Occlusion: ${STATE.handOcclOn ? 'ON' : 'OFF'}`;
+  $('btn-hand-occl').classList.toggle('active', STATE.handOcclOn);
+});
+bind('btn-hand-dbg', 'click', () => {
+  STATE.handDebug = !STATE.handDebug;
+  handJointMat.colorWrite = STATE.handDebug;
+  $('btn-hand-dbg').textContent = `Debug: ${STATE.handDebug ? 'ON' : 'OFF'}`;
+  $('btn-hand-dbg').classList.toggle('active', STATE.handDebug);
+});
+bind('btn-panel-arscreen', 'click', safeToggleARScreen);
+bind('btn-ar-closer', 'click', () => { if (!STATE.arScreenOn) safeToggleARScreen(); SpatialOS.resetPanelTransform(); });
+bind('btn-ar-kb', 'click', () => { if (!STATE.arScreenOn) safeToggleARScreen(); SpatialOS.toggleKeyboard(); });
+bind('btn-gaze-pinch', 'click', () => {
+  STATE.gazePinchOn = !STATE.gazePinchOn;
+  $('btn-gaze-pinch').textContent = `Laser+Pinch: ${STATE.gazePinchOn ? 'ON' : 'OFF'}`;
+  $('btn-gaze-pinch').classList.toggle('active', STATE.gazePinchOn);
+  updateGazeDotsUI();
+});
+bind('btn-gaze-dwell', 'click', () => {
+  STATE.gazeDwellOn = !STATE.gazeDwellOn;
+  $('btn-gaze-dwell').textContent = `Hover Click: ${STATE.gazeDwellOn ? 'ON' : 'OFF'}`;
+  $('btn-gaze-dwell').classList.toggle('active', STATE.gazeDwellOn);
+});
+
+/* =========================================================================
+   4. SHARED SCENE OBJECT STEPPER + ISOLATED 3D FLOATING VOICE CHAT + LOOP
+   ========================================================================= */
+const lerpDeg = (cur, tgt, k) => cur + (((tgt - cur + 540) % 360) - 180) * k;
+
+function stepSceneObjects(dt, now) {
+  const safeDt = Math.min(0.05, Math.max(0.001, dt || 0.016));
+  const k = 1 - Math.exp(-14 * safeDt);
+  const kEx = 1 - Math.exp(-9 * safeDt);
+  let selRt = null;
+
+  for (const o of STATE.objects) {
+    const rt = objectRuntimes.get(o.id); if (!rt) continue;
+    const d = rt.disp;
+    d.px += (o.px - d.px) * k;
+    d.py += (o.py - d.py) * k;
+    d.pz += (o.pz - d.pz) * k;
+    d.rx = lerpDeg(d.rx, o.rx, k);
+    d.ry = lerpDeg(d.ry, o.ry, k);
+    d.rz = lerpDeg(d.rz, o.rz, k);
+    d.sc += (o.sc - d.sc) * k;
+    d.ex += (o.ex - d.ex) * kEx;
+    if (o.spin) rt.spin += safeDt * 0.65;
+
+    rt.pivot.position.set(d.px * 0.001, d.py * 0.001, d.pz * 0.001);
+    rt.pivot.rotation.set((d.rx * Math.PI) / 180, (d.ry * Math.PI) / 180 + rt.spin, (d.rz * Math.PI) / 180);
+    rt.pivot.scale.setScalar(d.sc);
+    for (const a of rt.anim) { a.m.rotation.x += a.sx * safeDt; a.m.rotation.y += a.sy * safeDt; a.m.rotation.z += a.sz * safeDt; }
+    for (const m of rt.exp) m.position.copy(m.userData.rest).addScaledVector(m.userData.exp, d.ex);
+    if (o.id === STATE.selectedId) selRt = rt;
+  }
+
+  if (selRt && selectionRing.visible) {
+    selectionRing.position.set(selRt.pivot.position.x, 0.0012, selRt.pivot.position.z);
+    selectionRing.scale.setScalar(clamp(selRt.disp.sc, 0.5, 2.0) * (1 + Math.sin(now * 0.006) * 0.06));
+  }
+
+  if (VoiceAI.is3DChatActive?.()) {
+    try { VoiceAI.update3DChat(safeDt, now); } catch (_) {}
+  }
+}
+
+let frameIdx = 0, lastT = performance.now(), fpsN = 0, fpsLast = performance.now();
+let isTabHidden = typeof document !== 'undefined' && document.hidden;
+let rafId = null;
+
+function scheduleNextFrame() {
+  if (!isTabHidden && rafId === null) {
+    rafId = requestAnimationFrame(animate);
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  isTabHidden = document.hidden;
+  if (isTabHidden) {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  } else {
+    lastT = performance.now();
+    fpsN = 0;
+    fpsLast = lastT;
+    if (window.__APP_BOOTED__) scheduleNextFrame();
+  }
+});
+
+function animate(now) {
+  rafId = null;
+  if (isTabHidden) return;
+  scheduleNextFrame();
+
+  if (WebXRStudio.isActive()) {
+    lastT = now;
+    return;
+  }
+
+  frameIdx++;
+  const dt = Math.min(0.05, (now - lastT) / 1000);
+  lastT = now;
+
+  fpsN++;
+  if (now - fpsLast >= 550) {
+    STATE.liveFps = Math.round((fpsN * 1000) / (now - fpsLast));
+    fpsN = 0; fpsLast = now;
+    if ($('badge-perf')) $('badge-perf').textContent = `${STATE.liveFps} FPS`;
+    if ($('badge-diag')) $('badge-diag').textContent = `Markers: ${STATE.markerCount}`;
+  }
 
   if (STATE.mode === 'sim') {
-    STATE.facing = 'user';
-    const ok = await ensureCameraRunning();
-    if (!ok) return;
-    applySimCameraPip(true);
-    toast('3D Hand Edit ON (Front Cam — Flip for Rear)', 'ok');
-  } else {
-    const ok = await ensureCameraRunning();
-    if (!ok) return;
+    controls.update();
+    STATE.currentAzimuthDeg = (((Math.atan2(camera.position.x, camera.position.z) * 180) / Math.PI) + 360) % 360;
+    if (STATE.gesturesOn && isHost()) {
+      try { handEngine.run(camVideo, now); } catch (_) {}
+      try { drawOverlay2D(); } catch (_) {}
+    }
+  } else if (isARTrackingMode()) {
+    const runHands = STATE.gesturesOn && isHost() && (frameIdx % 2 === 1);
+    const runCharuco = !STATE.gesturesOn || (frameIdx % 2 === 0);
+
+    if (runHands) {
+      try { handEngine.run(camVideo, now); } catch (_) {}
+    }
+
+    if (runCharuco && !STATE.poseSoftLocked) {
+      try {
+        const res = tracker.processFrame(camVideo, STATE.fovDeg);
+        const szChg = res.w > 0 && (res.w !== STATE.lastTrackerRes.w || res.h !== STATE.lastTrackerRes.h);
+        STATE.lastTrackerRes = res;
+        if (szChg) updateCameraProjection();
+        STATE.markerCount = res.detected.length;
+
+        if (res.pose) {
+          STATE.arLocked = true; STATE.lastLockTime = now;
+          applyPoseFusion(res.pose.position, res.pose.quaternion);
+          recordIOSGyroAnchor(STATE.smoothPos, STATE.smoothQuat);
+          anchorGroup.position.copy(STATE.smoothPos);
+          anchorGroup.quaternion.copy(STATE.smoothQuat);
+          const camLoc = STATE.smoothPos.clone().negate().applyQuaternion(STATE.smoothQuat.clone().invert());
+          STATE.currentAzimuthDeg = (((Math.atan2(camLoc.x, camLoc.z) * 180) / Math.PI) + 360) % 360;
+        } else if (now - STATE.lastLockTime > 320) {
+          if (isIOSSpatialActive() && applyIOSGyroHold()) {
+            STATE.arLocked = false;
+            anchorGroup.position.copy(STATE.smoothPos);
+            anchorGroup.quaternion.copy(STATE.smoothQuat);
+          } else {
+            STATE.arLocked = false; STATE.hasSmoothPose = false;
+          }
+        }
+        updateVisibilityGate(); updateModeButtons();
+        if (isIOSSpatialActive() && frameIdx % 6 === 0) updateIOSSpatialBarUI();
+      } catch (_) {}
+    } else if (STATE.poseSoftLocked && STATE.hasSmoothPose) {
+      anchorGroup.position.copy(STATE.smoothPos);
+      anchorGroup.quaternion.copy(STATE.smoothQuat);
+    }
+
+    try {
+      AIDepthEngine.tick(camVideo, anchorGroup, camera, now);
+    } catch (_) {}
+
+    if (STATE.mode === 'ar') {
+      try { drawOverlay2D(); } catch (_) {}
+      try { DepthOcclusion.renderInfernoOverlay(camVideo); } catch (_) {}
+    } else if (STATE.mode === 'vr' && camVideo.readyState >= 2) {
+      const sw = window.innerWidth, sh = window.innerHeight, hw = Math.floor(sw * 0.5);
+      if (stereoVidCanvas.width !== sw || stereoVidCanvas.height !== sh) {
+        stereoVidCanvas.width = sw; stereoVidCanvas.height = sh;
+      }
+      const mir = STATE.facing === 'user';
+      drawCoverStereoEye(stereoVidCtx, camVideo, 0, 0, hw, sh, mir);
+      drawCoverStereoEye(stereoVidCtx, camVideo, hw, 0, sw - hw, sh, mir);
+    }
   }
 
-  if (await handEngine.load()) {
-    STATE.gesturesOn = true;
-    STATE.lastHandSeenTs = performance.now();
-    activeHandMode = STATE.arScreenOn ? 'PANEL' : 'OBJECT';
-    handEngine.reset();
-    updateHandAIUI();
-  } else if (STATE.mode === 'sim') {
-    stopCameraStream();
-  }
+  STATE.currentSectorIdx = Math.floor(STATE.currentAzimuthDeg / 45) % 8;
+  if (STATE.scanActive && isHost() && (STATE.mode === 'sim' || STATE.arLocked)) captureScanSector();
+  if (frameIdx % 6 === 0 && $('pane-scan')?.classList.contains('active')) renderRadarSVG();
+
+  stepSceneObjects(dt, now);
+
+  try {
+    SpatialOS.updateGaze(now);
+    SpatialOS.updateSmooth(dt);
+  } catch (_) {}
+
+  try {
+    if (STATE.mode === 'vr') {
+      const sw = window.innerWidth, sh = window.innerHeight, hw = Math.floor(sw * 0.5);
+      camera.updateMatrixWorld();
+      stereoCam.aspect = 0.5;
+      stereoCam.update(camera);
+      renderer.setScissorTest(true);
+
+      renderer.setViewport(0, 0, hw, sh); renderer.setScissor(0, 0, hw, sh);
+      DepthOcclusion.syncForViewport(hw, sh, camVideo, camera);
+      renderer.render(scene, stereoCam.cameraL);
+
+      renderer.setViewport(hw, 0, sw - hw, sh); renderer.setScissor(hw, 0, sw - hw, sh);
+      DepthOcclusion.syncForViewport(sw - hw, sh, camVideo, camera);
+      renderer.render(scene, stereoCam.cameraR);
+
+      renderer.setScissorTest(false);
+    } else {
+      DepthOcclusion.syncForViewport(window.innerWidth, window.innerHeight, camVideo, camera);
+      renderer.render(scene, camera);
+    }
+  } catch (_) {}
 }
 
 /* =========================================================================
-   3. 2D OVERLAY DRAWING (MARKERS, 21-JOINT SKELETON & RADIAL CHARGE RINGS)
+   5. SAFE BOOTSTRAP
    ========================================================================= */
-function drawChargeRing(mapNorm) {
-  const ring = handEngine.chargeRing;
-  if (!ring || !ring.active || ring.prog <= 0.01) return;
-  const mir = STATE.facing === 'user';
-  const rawX = mir ? (1 - ring.nx) : ring.nx;
-  const [cx, cy] = mapNorm(rawX, ring.ny);
+function bootApp() {
+  try {
+    initTabDeviceId();
+    loadSavedPrefs();
+    if ($('inp-lobby-name')) $('inp-lobby-name').value = STATE.deviceName;
+    if ($('lobby-dev-id-tag')) $('lobby-dev-id-tag').textContent = `ID: ${STATE.deviceId.slice(-6).toUpperCase()}`;
+    mountHybridDepthUI();
+    VoiceAI.init();
+    onResize();
+    applyBoardConfig(STATE.boardConfig, { broadcast: false });
+    addSceneObject({ name: 'Gyro-Core', kind: 'preset', modelId: 'gyro', color: '#22d3ee' }, true);
+    renderRadarSVG();
+    updateVisibilityGate();
+    updateModeButtons();
+    updateHandAIUI();
+    updateDepthUI();
 
-  ovCtx.save();
-  ovCtx.beginPath();
-  ovCtx.arc(cx, cy, 34, 0, Math.PI * 2);
-  ovCtx.fillStyle = 'rgba(6, 10, 20, 0.58)';
-  ovCtx.fill();
-  ovCtx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-  ovCtx.lineWidth = 4;
-  ovCtx.stroke();
-
-  ovCtx.beginPath();
-  ovCtx.arc(cx, cy, 34, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * ring.prog);
-  ovCtx.strokeStyle = ring.color || '#34d399';
-  ovCtx.lineWidth = 5;
-  ovCtx.lineCap = 'round';
-  ovCtx.stroke();
-
-  ovCtx.fillStyle = '#f8fafc';
-  ovCtx.font = '700 11px "JetBrains Mono", monospace';
-  ovCtx.textAlign = 'center';
-  ovCtx.textBaseline = 'middle';
-  ovCtx.fillText(`${Math.round(ring.prog * 100)}%`, cx, cy);
-  ovCtx.restore();
-}
-
-export function drawOverlay2D() {
-  ovCtx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
-  if (STATE.mode === 'vr') return;
-
-  const cw = ovCanvas.width, ch = ovCanvas.height;
-  const mir = STATE.facing === 'user';
-
-  if (STATE.mode === 'ar') {
-    const vw = STATE.lastTrackerRes.w || camVideo.videoWidth || cw;
-    const vh = STATE.lastTrackerRes.h || camVideo.videoHeight || ch;
-    const cs = Math.max(cw / vw, ch / vh), ox = (cw - vw * cs) * 0.5, oy = (ch - vh * cs) * 0.5;
-
-    if (STATE.overlayOn) {
-      const mp = (x, y) => [(mir ? vw - x : x) * cs + ox, y * cs + oy];
-      STATE.lastTrackerRes.detected.forEach((m) => {
-        ovCtx.beginPath();
-        m.corners.forEach(([x, y], i) => { const [sx, sy] = mp(x, y); i ? ovCtx.lineTo(sx, sy) : ovCtx.moveTo(sx, sy); });
-        ovCtx.closePath(); ovCtx.strokeStyle = '#22d3ee'; ovCtx.lineWidth = 2; ovCtx.stroke();
-        const [bx, by] = mp((m.corners[0][0] + m.corners[2][0]) * 0.5, (m.corners[0][1] + m.corners[2][1]) * 0.5);
-        ovCtx.fillStyle = 'rgba(11,18,33,0.86)'; ovCtx.fillRect(bx - 13, by - 8, 26, 16);
-        ovCtx.fillStyle = '#67e8f9'; ovCtx.font = 'bold 10px "JetBrains Mono",monospace';
-        ovCtx.textAlign = 'center'; ovCtx.textBaseline = 'middle'; ovCtx.fillText(`#${m.id}`, bx, by);
-      });
+    const r = new URLSearchParams(window.location.search).get('room');
+    if (r && $('inp-lobby-code')) {
+      const cleanCode = r.trim().toUpperCase().slice(0, 6);
+      $('inp-lobby-code').value = cleanCode;
+      toast(`Room ${cleanCode} ready — tap Join Room as Viewer!`, 'ok');
+    } else {
+      renderRejoinLastRoomBar();
     }
 
-    if (STATE.gesturesOn && STATE.lastHandLandmarks.length) {
-      const mn = (nx, ny) => [(mir ? 1 - nx : nx) * vw * cs + ox, ny * vh * cs + oy];
-      drawSkeletons(mn, 0.85);
-      drawChargeRing(mn);
-    }
-  } else if (STATE.mode === 'sim' && STATE.gesturesOn && STATE.lastHandLandmarks.length) {
-    const mn = (nx, ny) => [(mir ? 1 - nx : nx) * cw, ny * ch];
-    drawSkeletons(mn, 0.65);
-    drawChargeRing(mn);
+    window.__APP_BOOTED__ = true;
+    $('boot-error-banner')?.classList.add('hidden');
+    scheduleNextFrame();
+  } catch (err) {
+    console.error('Boot error:', err);
+    if (typeof window.showBootError === 'function') window.showBootError('Startup error: ' + err.message);
   }
 }
 
-function drawSkeletons(mapNorm, alpha) {
-  const isPanel = activeHandMode === 'PANEL';
-  const busy = handEngine.engaged !== 'IDLE' || handEngine.panelGrabbing;
-  const thumbs = handEngine.stablePose === 'THUMBS_UP';
-  const col = thumbs ? '#38bdf8' : (busy ? '#34d399' : (isPanel ? '#38bdf8' : '#22d3ee'));
-  const pointing = isPanel && handEngine.stablePose === 'INDEX_POINT';
+if (document.readyState === 'complete') bootApp();
+else window.addEventListener('load', bootApp);
 
-  STATE.lastHandLandmarks.forEach((lm) => {
-    ovCtx.strokeStyle = col; ovCtx.lineWidth = 2.4; ovCtx.globalAlpha = alpha;
-    ovCtx.beginPath();
-    HAND_CONNS.forEach(([a, b]) => {
-      const [ax, ay] = mapNorm(lm[a].x, lm[a].y), [bx, by] = mapNorm(lm[b].x, lm[b].y);
-      ovCtx.moveTo(ax, ay); ovCtx.lineTo(bx, by);
-    });
-    ovCtx.stroke(); ovCtx.globalAlpha = Math.min(1, alpha + 0.15);
-    [0, 4, 8, 12, 16, 20].forEach((i) => {
-      const [px, py] = mapNorm(lm[i].x, lm[i].y);
-      const isPointTip = i === 8 && pointing;
-      const isThumbTip = i === 4 && thumbs;
-      ovCtx.beginPath(); ovCtx.arc(px, py, (isPointTip || isThumbTip) ? 7.5 : (i === 4 || i === 8) ? 5 : 3.8, 0, Math.PI * 2);
-      ovCtx.fillStyle = (isPointTip || isThumbTip) ? '#34d399' : (i === 4 || i === 8) ? '#ffffff' : col;
-      ovCtx.fill();
-      ovCtx.strokeStyle = '#060a14'; ovCtx.lineWidth = 1.5; ovCtx.stroke();
-    });
-    ovCtx.globalAlpha = 1;
+/* =========================================================================
+   WEBPAGE FULLSCREEN TOGGLE (HUD PILL + AUTO CANVAS RESIZE)
+   ========================================================================= */
+(function initAppFullscreen() {
+  const hudRight = document.querySelector('.hud-right');
+  if (!hudRight || document.getElementById('btn-app-fullscreen')) return;
+
+  const btn = document.createElement('button');
+  btn.id = 'btn-app-fullscreen';
+  btn.type = 'button';
+  btn.className = 'hud-pill';
+  btn.title = 'Toggle Webpage Fullscreen';
+  btn.innerHTML = `
+    <svg class="ic" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+    <span class="lbl">Full</span>
+  `;
+  btn.addEventListener('beforexrselect', (e) => e.preventDefault());
+
+  const syncFullscreenUI = () => {
+    const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    btn.classList.toggle('active', isFs);
+    const lbl = btn.querySelector('.lbl');
+    if (lbl) lbl.textContent = isFs ? 'Exit' : 'Full';
+    setTimeout(() => window.dispatchEvent(new Event('resize')), 120);
+  };
+
+  btn.addEventListener('click', async () => {
+    const docEl = document.documentElement;
+    const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    try {
+      if (!isFs) {
+        if (docEl.requestFullscreen) await docEl.requestFullscreen();
+        else if (docEl.webkitRequestFullscreen) await docEl.webkitRequestFullscreen();
+        else if (typeof toast === 'function') toast('On iPhone, tap Share → Add to Home Screen for fullscreen', 'info');
+      } else {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
+      }
+    } catch (_) {
+      if (typeof toast === 'function') toast('Fullscreen blocked by browser', 'warn');
+    }
   });
-}
+
+  document.addEventListener('fullscreenchange', syncFullscreenUI);
+  document.addEventListener('webkitfullscreenchange', syncFullscreenUI);
+  hudRight.insertBefore(btn, document.getElementById('btn-tools-menu') || null);
+})();
