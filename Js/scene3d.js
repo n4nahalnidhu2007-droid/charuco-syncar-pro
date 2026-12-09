@@ -114,7 +114,7 @@ anchorGroup.add(anchorDotsGroup);
 
 export const selectionRing = new THREE.Mesh(
   new THREE.RingGeometry(0.036, 0.042, 40),
-  new THREE.MeshBasicMaterial({ color: 0x22d3ee, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+  new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
 );
 selectionRing.rotation.x = -Math.PI / 2;
 selectionRing.position.y = 0.0012;
@@ -123,17 +123,18 @@ anchorGroup.add(selectionRing);
 const editHintPill = document.createElement('div');
 editHintPill.id = 'sim-edit-hint';
 editHintPill.style.cssText = [
-  'display:none', 'pointer-events:none', 'padding:5px 12px', 'border-radius:999px',
-  'font-size:11px', 'font-weight:600', 'color:#cffafe',
-  'background:rgba(6,10,20,0.84)', 'border:1px solid rgba(34,211,238,0.45)',
-  'backdrop-filter:blur(8px)', 'text-align:center'
+  'display:none', 'pointer-events:none', 'padding:5px 13px', 'border-radius:999px',
+  'font-size:11px', 'font-weight:600', 'color:#e0f2fe',
+  'background:rgba(22,24,30,0.78)', 'border:1px solid rgba(255,255,255,0.16)',
+  'box-shadow:0 10px 26px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.20)',
+  'backdrop-filter:blur(20px) saturate(160%)', 'text-align:center'
 ].join(';');
 $('top-hud')?.appendChild(editHintPill);
 
 export const handOcclGroup = new THREE.Group();
 handOcclGroup.visible = false;
 camera.add(handOcclGroup);
-export const handJointMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, colorWrite: false, depthWrite: true });
+export const handJointMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, colorWrite: false, depthWrite: true });
 const handJointGeo = new THREE.SphereGeometry(0.011, 10, 10);
 export const handJointMeshes = Array.from({ length: 21 }, () => {
   const m = new THREE.Mesh(handJointGeo, handJointMat);
@@ -284,19 +285,20 @@ function mountUpgrade4TouchUI() {
     arTouchBar.id = 'ar-touch-bar';
     arTouchBar.className = 'host-only';
     arTouchBar.style.cssText = [
-      'display:none', 'pointer-events:auto', 'align-items:center', 'gap:5px',
-      'padding:4px 7px', 'border-radius:999px',
-      'background:rgba(9,14,26,0.88)', 'border:1px solid rgba(34,211,238,0.42)',
-      'backdrop-filter:blur(16px)', 'box-shadow:0 10px 26px rgba(0,0,0,0.5)'
+      'display:none', 'pointer-events:auto', 'align-items:center', 'gap:6px',
+      'padding:5px 9px', 'border-radius:999px',
+      'background:rgba(22,24,30,0.78)', 'border:1px solid rgba(255,255,255,0.16)',
+      'backdrop-filter:blur(24px) saturate(165%)',
+      'box-shadow:0 16px 36px rgba(0,0,0,0.52), inset 0 1px 0 rgba(255,255,255,0.22)'
     ].join(';');
 
     arTouchBar.innerHTML = `
-      <span class="mono" style="font-size:10px;font-weight:700;color:#94a3b8;padding:0 4px;">TOUCH</span>
+      <span class="mono" style="font-size:10px;font-weight:700;color:rgba(226,232,240,0.62);padding:0 4px;">TOUCH</span>
       <button id="btn-ar-touch-spin" class="btn sm active" type="button" style="border-radius:999px;padding:4px 10px;">Spin</button>
       <button id="btn-ar-touch-move" class="btn sm" type="button" style="border-radius:999px;padding:4px 10px;">Move</button>
-      <span style="width:1px;height:14px;background:rgba(255,255,255,0.14);"></span>
+      <span style="width:1px;height:14px;background:rgba(255,255,255,0.16);"></span>
       <button id="btn-ar-touch-undo" class="btn sm" type="button" style="border-radius:999px;padding:4px 10px;">Undo</button>
-      <span style="font-size:10px;color:#67e8f9;padding:0 4px;white-space:nowrap;">Tap Obj • Pinch Scale</span>
+      <span style="font-size:10px;color:#bae6fd;padding:0 4px;white-space:nowrap;">Tap Obj • Pinch Scale</span>
     `;
 
     bottomDrawer.insertBefore(arTouchBar, bottomDrawer.firstChild);
@@ -634,19 +636,34 @@ export function addSceneObject(overrides = {}, silent = false) {
   if (!silent) { hooks.syncRoomState(); toast(`Added ${obj.name}`, 'ok'); }
 }
 
+function getObjectKindMeta(o) {
+  if (o.kind === 'sculta') return { label: 'B-Rep', cls: 'cyan' };
+  if (o.kind === 'cad') return { label: 'CAD', cls: 'ok' };
+  if (o.kind === 'text3d') return { label: 'Shape', cls: '' };
+  if (o.kind === 'custom_file' || o.kind === 'custom_url') return { label: (o.fileExt || 'Mesh').toUpperCase(), cls: 'warn' };
+  return { label: 'Preset', cls: '' };
+}
+
 export function renderObjList() {
   if ($('obj-count')) $('obj-count').textContent = `${STATE.objects.length} / ${MAX_OBJECTS}`;
   const box = $('obj-list');
   if (!box) return;
   if (!STATE.objects.length) { box.innerHTML = '<div class="muted">No objects on board.</div>'; return; }
-  box.innerHTML = STATE.objects.map((o) => `
-    <div class="obj-item ${o.id === STATE.selectedId ? 'sel' : ''}" data-sel="${o.id}">
-      <span class="obj-name"><span class="dot" style="color:${o.color}"></span><b>${escapeHtml(o.name)}</b></span>
-      <div class="row">
-        <button class="btn sm" data-act="vis" data-id="${o.id}">${o.vis === false ? 'Hidden' : 'Visible'}</button>
-        <button class="btn sm danger" data-act="del" data-id="${o.id}">✕</button>
-      </div>
-    </div>`).join('');
+  box.innerHTML = STATE.objects.map((o) => {
+    const meta = getObjectKindMeta(o);
+    return `
+      <div class="obj-item ${o.id === STATE.selectedId ? 'sel' : ''}" data-sel="${o.id}">
+        <span class="obj-name">
+          <span class="dot" style="color:${o.color};box-shadow:0 0 8px ${o.color};"></span>
+          <b>${escapeHtml(o.name)}</b>
+          <span class="badge ${meta.cls}" style="font-size:9px;padding:2px 6px;">${meta.label}</span>
+        </span>
+        <div class="row" style="gap:4px;flex-shrink:0;">
+          <button class="btn sm" data-act="vis" data-id="${o.id}" style="padding:4px 8px;font-size:10.5px;">${o.vis === false ? 'Hidden' : 'Show'}</button>
+          <button class="btn sm danger" data-act="del" data-id="${o.id}" style="padding:4px 8px;font-size:10.5px;">✕</button>
+        </div>
+      </div>`;
+  }).join('');
   box.querySelectorAll('[data-sel]').forEach((row) => row.addEventListener('click', (e) => {
     if (e.target.closest('button')) return;
     STATE.selectedId = row.dataset.sel; renderObjList(); syncSlidersFromSelected(); hooks.syncRoomState();
@@ -1013,9 +1030,9 @@ export function applySimCameraPip(on) {
     camVideo.style.bottom = 'auto';
     camVideo.style.width = '108px';
     camVideo.style.height = '144px';
-    camVideo.style.borderRadius = '14px';
-    camVideo.style.border = '2px solid rgba(34, 211, 238, 0.72)';
-    camVideo.style.boxShadow = '0 10px 26px rgba(0, 0, 0, 0.55)';
+    camVideo.style.borderRadius = '16px';
+    camVideo.style.border = '1px solid rgba(255, 255, 255, 0.24)';
+    camVideo.style.boxShadow = '0 14px 32px rgba(0, 0, 0, 0.55)';
     camVideo.style.zIndex = '22';
     camVideo.style.transform = STATE.facing === 'user' ? 'scaleX(-1)' : 'none';
     camVideo.style.display = 'block';
@@ -1527,7 +1544,6 @@ class OneEuroScalar {
 }
 
 const poseStabilizer = {
-  // Anisotropic tuning: tighter stillness on depth Z (3x noisier in planar PnP) than X/Y
   fx: new OneEuroScalar(0.80, 9.5, 1.5),
   fy: new OneEuroScalar(0.80, 9.5, 1.5),
   fz: new OneEuroScalar(0.42, 6.2, 1.2),
@@ -1621,7 +1637,6 @@ export function applyPoseFusion(rawPos, rawQuat) {
   const now = performance.now();
   const q = rawQuat.clone();
 
-  // Keep board normal consistently facing the camera
   const up = poseStabilizer.tmpUp.set(0, 1, 0).applyQuaternion(q).normalize();
   const toCam = poseStabilizer.tmpToCam.copy(rawPos).negate().normalize();
   if (up.dot(toCam) < -0.05) {
@@ -1629,13 +1644,11 @@ export function applyPoseFusion(rawPos, rawQuat) {
     up.set(0, 1, 0).applyQuaternion(q).normalize();
   }
 
-  // Optional IMU Gravity Z-Axis stabilization
   if (STATE.gravityOn && STATE.imuHasReading && up.dot(STATE.imuUpCam) > 0.25) {
     poseStabilizer.tmpAlign.setFromUnitVectors(up, STATE.imuUpCam);
     q.premultiply(poseStabilizer.tmpIdQ.identity().slerp(poseStabilizer.tmpAlign, 0.32)).normalize();
   }
 
-  // Force clean reset if board dimensions changed
   const boardChanged = poseStabilizer.lastBoardTs !== (STATE.boardConfig.updatedAt || 0);
   if (boardChanged) {
     resetPoseStabilizer();
@@ -1662,7 +1675,6 @@ export function applyPoseFusion(rawPos, rawQuat) {
   const dtSec = clamp(gapMs / 1000, 0.008, 0.12);
   poseStabilizer.lastTs = now;
 
-  // LAYER 4: Marker-Confidence Weighting & Single-Frame Spike Guard
   const mCnt = Math.max(1, STATE.markerCount || 1);
   let conf = mCnt >= 6 ? 1.0 : mCnt >= 3 ? 0.86 : mCnt === 2 ? 0.62 : 0.36;
 
@@ -1671,12 +1683,11 @@ export function applyPoseFusion(rawPos, rawQuat) {
   const jumpDeg = THREE.MathUtils.radToDeg(2 * Math.acos(dotQ));
 
   if (mCnt <= 2 && (jumpM > 0.12 || jumpDeg > 18)) {
-    conf *= 0.24; // Suppress weak 1-2 marker flicker spikes
+    conf *= 0.24;
   } else if (jumpM > 0.22) {
     conf *= 0.45;
   }
 
-  // LAYER 2: 1€ Adaptive Velocity Filter (Anisotropic Position + Quaternion)
   const fx = poseStabilizer.fx.filter(rawPos.x, dtSec, conf);
   const fy = poseStabilizer.fy.filter(rawPos.y, dtSec, conf);
   const fz = poseStabilizer.fz.filter(rawPos.z, dtSec, conf);
@@ -1691,7 +1702,6 @@ export function applyPoseFusion(rawPos, rawQuat) {
   const aRot = clamp(oneEuroAlpha(rotCutoff, dtSec) * conf, 0.025, 0.80);
   poseStabilizer.qFiltered.slerp(q, aRot).normalize();
 
-  // LAYER 3: Soft Micro-Deadzone ("Physical Weight" Sit-Lock on Table)
   const posDelta = STATE.smoothPos.distanceTo(poseStabilizer.tmpFilteredPos);
   let posBlend = 1.0;
   if (posDelta < 0.0012) {
@@ -1722,7 +1732,7 @@ export function rebuildAnchorDots() {
   while (anchorDotsGroup.children.length) dispose3D(anchorDotsGroup.children.pop());
   if (!STATE.scanMap.anchors.length) return;
   const g = new THREE.SphereGeometry(0.0034, 8, 8);
-  const m = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.85 });
+  const m = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85 });
   STATE.scanMap.anchors.forEach((a) => {
     const sp = new THREE.Mesh(g, m); sp.position.set(a.x * 0.001, a.y * 0.001, a.z * 0.001);
     anchorDotsGroup.add(sp);
@@ -1738,11 +1748,11 @@ export function renderRadarSVG() {
     const x1 = cx + rO * Math.cos(a0), y1 = cy + rO * Math.sin(a0), x2 = cx + rO * Math.cos(a1), y2 = cy + rO * Math.sin(a1);
     const x3 = cx + rI * Math.cos(a1), y3 = cy + rI * Math.sin(a1), x4 = cx + rI * Math.cos(a0), y4 = cy + rI * Math.sin(a0);
     const cap = STATE.scanMap.sectors[i], cur = i === STATE.currentSectorIdx;
-    const fill = cap ? (cur ? 'rgba(52,211,153,0.75)' : 'rgba(34,211,238,0.5)') : (cur ? 'rgba(251,191,36,0.35)' : 'rgba(30,41,59,0.8)');
-    html += `<path d="M${x1},${y1} A${rO},${rO} 0 0,1 ${x2},${y2} L${x3},${y3} A${rI},${rI} 0 0,0 ${x4},${y4} Z" fill="${fill}" stroke="${cur ? '#fbbf24' : 'rgba(148,163,184,0.25)'}" stroke-width="${cur ? 2 : 1}"/>`;
+    const fill = cap ? (cur ? 'rgba(52,211,153,0.75)' : 'rgba(56,189,248,0.5)') : (cur ? 'rgba(251,191,36,0.35)' : 'rgba(30,33,40,0.8)');
+    html += `<path d="M${x1},${y1} A${rO},${rO} 0 0,1 ${x2},${y2} L${x3},${y3} A${rI},${rI} 0 0,0 ${x4},${y4} Z" fill="${fill}" stroke="${cur ? '#fbbf24' : 'rgba(255,255,255,0.16)'}" stroke-width="${cur ? 2 : 1}"/>`;
   }
   const nr = ((STATE.currentAzimuthDeg - 90) * Math.PI) / 180;
-  html += `<circle cx="${cx}" cy="${cy}" r="${rI - 4}" fill="#0f172a"/>`;
+  html += `<circle cx="${cx}" cy="${cy}" r="${rI - 4}" fill="#14161c"/>`;
   html += `<line x1="${cx + rI * Math.cos(nr)}" y1="${cy + rI * Math.sin(nr)}" x2="${cx + (rO + 4) * Math.cos(nr)}" y2="${cy + (rO + 4) * Math.sin(nr)}" stroke="#f43f5e" stroke-width="2.5"/>`;
   svg.innerHTML = html;
   if ($('scan-sec-cnt')) $('scan-sec-cnt').textContent = `${STATE.scanMap.sectors.filter(Boolean).length}/8`;
