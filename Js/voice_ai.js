@@ -12,6 +12,7 @@ import {
   bakeAutoSpinIfNeeded, localBlobCache, isIOSSpatialActive,
   exportSelectedObjectSTL, exportSelectedObjectCAD
 } from './scene3d.js';
+import { getScultaSpec, validateScultaScript } from './cad_builder.js';
 import { SpatialOS, toggleARScreen } from './spatial_ai.js';
 import { DepthOcclusion } from './depth_occlusion.js';
 import { AIDepthEngine } from './ai_depth.js';
@@ -1040,7 +1041,7 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
 }
 
 /* =========================================================================
-   FAST GEMINI 3.5 FLASH-LITE ENGINE
+   FAST GEMINI ENGINE + LIVE SCULTA_SPEC() + 1-SHOT AUTO-REPAIR
    ========================================================================= */
 function buildSlimAppContext() {
   return {
@@ -1055,7 +1056,7 @@ function buildSlimAppContext() {
   };
 }
 
-const GEMINI_SYSTEM_INSTRUCTION = `You are SpatialSync AI, a fast voice/chat AR/VR studio assistant.
+const GEMINI_BASE_SYSTEM_INSTRUCTION = `You are SpatialSync AI, a fast voice/chat AR/VR studio assistant.
 Fix speech-to-text typos ("write"->right, "fear"->sphere, "jairo"->gyro, "off now"/bye->endConversation).
 Return ONLY valid JSON: {"reply":"short 4-14 word reply","actions":[...],"endConversation":false}
 Set "endConversation":true if the user says goodbye, thanks/that's all, off now, stop listening, stop talking, or wraps up.
@@ -1067,16 +1068,21 @@ Action types:
 - move: {"type":"move","target":"optional name","rightMm":40,"fwdMm":0,"upMm":0} OR {"type":"move","target":"optional","slot":"left|right|front|back|center"}
 - delete: {"type":"delete","target":"optional name (omit to delete selected)"} OR {"type":"clear_all"}
 - build precision B-rep CAD part (PREFERRED for mechanical parts, flanges, brackets, enclosures, mounts, beveled parts in mm):
-  {"type":"sculta","name":"Mounting Flange","color":"#38bdf8","mat":"metal|matte|glass","slot":"auto|center|left|right","script":"part = cyl(r=32, h=8) | cut(cyl(r=12, h=14)) | cut(cyl(r=3.5, h=14), at=[22,0,0])"}
-  SCULTA-PIPE RULES:
+  {"type":"sculta","name":"Mounting Flange","color":"#38bdf8","mat":"metal|matte|glass","slot":"auto|center|left|right","script":"..."}
+  CRITICAL SCULTA-PIPE RULES:
+  * Follow the official SCULTA_SPEC attached below STRICTLY. Never use '@' syntax.
   * Always assign to a variable (e.g. "part = ...") and use millimeters (20-120 mm).
-  * Primitives: box(w, h, d), cyl(r=R, h=H), sphere(r=R), cone(r1=R1, r2=R2, h=H).
-  * Pipe ops: | union(shape, at=[x,y,z]) | cut(shape, at=[x,y,z]) | bevel(r=2) | shell(t=2).
   * Make cutting tools slightly taller than the base part so through-holes cut cleanly without coplanar faces.
 - build simple CSG CAD part (fallback ops in mm): {"type":"cad","name":"Phone Stand","color":"#38bdf8","mat":"matte|metal|glass","slot":"auto|center|left|right","ops":[{"op":"base","shape":"box|cylinder|sphere|cone|wedge","size":[w,h,d],"pos":[x,y,z],"rot":[rx,ry,rz]},{"op":"add|cut|intersect","shape":"...","size":[w,h,d],"pos":[x,y,z],"rot":[rx,ry,rz]}]}
 - export CAD / 3D print: {"type":"export_cad","format":"step|3mf|stl"} or {"type":"export_stl"}
 - object: move_center, scale(mode:"mult|abs",value,target), rotate(rx,ry,rz,target), spin(value,target), explode(value:0|1,target), wireframe(value,target), color(hex,word,target), visibility(value,target), duplicate(target), undo, reset_obj(target), reset_all
 - app: panel(action:"open|close|recenter|next|prev|keyboard"), mode(value:"sim|ar|vr|xr"), sim_drag(value:"orbit|edit"), tool(name:"gestures|ai_depth|flip_cam|qr",value:true|false), tool(name:"inferno",value:"off|pip|split|overlay"), overlay(value), gravity(value), board(preset:"tab|a4|a3|table|fullscreen_open|fullscreen_close").`;
+
+async function getFullSystemInstruction() {
+  const liveSpec = await getScultaSpec().catch(() => '');
+  if (!liveSpec) return GEMINI_BASE_SYSTEM_INSTRUCTION;
+  return `${GEMINI_BASE_SYSTEM_INSTRUCTION}\n\n=== OFFICIAL SCULTA_SPEC (FOLLOW EXACTLY) ===\n${liveSpec}`;
+}
 
 function getCachedModelId() {
   try { return (localStorage.getItem(GEMINI_MODEL_CACHE_KEY) || '').trim(); }
@@ -1114,6 +1120,8 @@ async function callGeminiInteractive(userMessage, apiKey, historyTurns = [], { t
     if (!candidates.includes(m)) candidates.push(m);
   }
 
+  const sysInstruction = testOnly ? GEMINI_BASE_SYSTEM_INSTRUCTION : await getFullSystemInstruction();
+
   const contents = [];
   if (!testOnly) {
     for (const turn of historyTurns.slice(-8)) {
@@ -1132,13 +1140,13 @@ async function callGeminiInteractive(userMessage, apiKey, historyTurns = [], { t
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
     const attemptCall = async (useMinimalThinking) => {
-      const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: 650 };
+      const generationConfig = { responseMimeType: 'application/json', maxOutputTokens: 750 };
       if (useMinimalThinking) generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
       return fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: GEMINI_SYSTEM_INSTRUCTION }] },
+          systemInstruction: { parts: [{ text: sysInstruction }] },
           contents,
           generationConfig
         })
@@ -1199,6 +1207,51 @@ async function callGeminiInteractive(userMessage, apiKey, historyTurns = [], { t
     }
   }
   throw lastErr || new Error('Gemini request failed');
+}
+
+/**
+ * Dry-runs any AI-generated `sculta` actions through Js/wasm/sculta.wasm (~5 ms).
+ * If a script has a syntax/selector error, asks Gemini once to repair it automatically.
+ */
+async function repairScultaActionsIfNeeded(actions, apiKey, userMessage) {
+  if (!Array.isArray(actions) || !actions.length || !apiKey) return actions;
+  const out = [];
+
+  for (const a of actions) {
+    if (!a || a.type !== 'sculta' || !a.script) {
+      out.push(a);
+      continue;
+    }
+
+    const v1 = await validateScultaScript(a.script);
+    if (v1.ok) {
+      out.push(a);
+      continue;
+    }
+
+    // 1-shot auto-repair with exact WASM compiler error
+    try {
+      showLivePill('Repairing CAD script…', 'ai', 0);
+      const repairPrompt =
+        `Your Sculta-Pipe script for "${userMessage}" failed to compile.\n` +
+        `BROKEN SCRIPT:\n${a.script}\n` +
+        `COMPILER ERROR:\n${v1.error}\n` +
+        `Fix the script using ONLY valid syntax from SCULTA_SPEC and return JSON with the repaired "sculta" action.`;
+      const fixedRes = await callGeminiInteractive(repairPrompt, apiKey, []);
+      const fixedAct = (fixedRes.actions || []).find((x) => x && x.type === 'sculta' && x.script);
+      if (fixedAct) {
+        const v2 = await validateScultaScript(fixedAct.script);
+        if (v2.ok) {
+          out.push({ ...a, ...fixedAct });
+          continue;
+        }
+      }
+    } catch (_) {}
+
+    // If repair still failed, notify user clearly instead of spawning an empty/broken object
+    toast(`CAD script error: ${v1.error.slice(0, 100)}`, 'warn');
+  }
+  return out;
 }
 
 /* =========================================================================
@@ -1708,13 +1761,14 @@ export const VoiceAI = (() => {
       processingAI = true; updateVoiceUI(); showLivePill(`AI: "${effectiveText}"…`, 'ai', 0);
       try {
         const res = await callGeminiInteractive(effectiveText, apiKey, geminiTurns);
+        const verifiedActions = await repairScultaActionsIfNeeded(res.actions || [], apiKey, effectiveText);
         const ms = Math.round(performance.now() - t0);
         connectedModel = res.model || connectedModel;
-        const chips = (res.actions && res.actions.length) ? executeSpatialActions(res.actions) : [];
+        const chips = verifiedActions.length ? executeSpatialActions(verifiedActions) : [];
         const replyText = res.reply || (chips.length ? chips.join(' • ') : 'Ready!');
         if (res.endConversation) shouldEndConvo = true;
 
-        recordTurnMemory(effectiveText, replyText, res.actions || []);
+        recordTurnMemory(effectiveText, replyText, verifiedActions);
         pushChatBubble('bot', replyText, { chips, model: res.model || 'Gemini', ms });
         showLivePill(chips.length ? `✓ ${replyText}` : `✨ ${replyText}`, chips.length ? 'ok' : 'ai', shouldEndConvo ? 2600 : 2200);
         if (chips.length) toast(chips.join(' • '), 'ok');
