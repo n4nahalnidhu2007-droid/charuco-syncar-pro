@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {
   $, bind, clamp, wrapDeg, toast, escapeHtml,
-  STATE, isHost, canUseVR, getSelectedObj, hooks
+  STATE, isHost, canUseVR, getSelectedObj, getWorkspaceBounds, hooks
 } from './state.js';
 import { applyBoardConfig } from './charuco.js';
 import {
@@ -10,7 +10,9 @@ import {
   renderObjList, syncSlidersFromSelected,
   pushUndoSnapshot, undoSceneAction, resetAllSceneObjects,
   bakeAutoSpinIfNeeded, localBlobCache, isIOSSpatialActive,
-  exportSelectedObjectSTL, exportSelectedObjectCAD
+  exportSelectedObjectSTL, exportSelectedObjectCAD,
+  setWorkspaceScope, setRoomGridVisible,
+  addSpatialPin, clearSpatialPins, findSpatialPin
 } from './scene3d.js';
 import { getScultaSpec, validateScultaScript } from './cad_builder.js';
 import { createThinkingOrb3D, drawMiniOrb2D, createMiniOrb2D } from './thinking_orb.js';
@@ -226,7 +228,6 @@ const VoiceBuddy3D = (() => {
     const posLerp = 1 - Math.exp(-(effState === 'acting' || effState === 'shaping' ? 7.5 : 4.2) * dt);
     root.position.lerp(_tPos, posLerp);
 
-    // Gentle acoustic pulse when listening even without raw mic amplitude
     const effAudio = effState === 'listening'
       ? Math.max(audioLevel, 0.25 + 0.20 * Math.abs(Math.sin(now * 0.007)))
       : 0;
@@ -248,7 +249,7 @@ const VoiceBuddy3D = (() => {
 })();
 
 /* =========================================================================
-   CAMERA-RELATIVE BOARD HELPERS, SMART TARGETING & FAST LOCAL PARSER
+   CAMERA-RELATIVE BOARD/ROOM HELPERS, SMART TARGETING & FAST LOCAL PARSER
    ========================================================================= */
 const PRONOUN_RX = /^(?:it|this|that|one|this\s+one|that\s+one|the\s+one|current|selected|object|model|the\s+object|the\s+model|selected\s+object|current\s+object)$/i;
 
@@ -320,6 +321,17 @@ function findInlineTargetInText(text) {
   return null;
 }
 
+function findInlinePinInText(text) {
+  if (!STATE.spatialPins || !STATE.spatialPins.length) return null;
+  const low = String(text || '').toLowerCase();
+  for (let i = STATE.spatialPins.length - 1; i >= 0; i--) {
+    const p = STATE.spatialPins[i];
+    const pn = String(p.name || '').trim().toLowerCase();
+    if (pn && pn.length >= 2 && low.includes(pn)) return p;
+  }
+  return null;
+}
+
 function getBoardRelativeAxes() {
   const activeCam = getActiveCam();
   activeCam.updateMatrixWorld(true);
@@ -347,24 +359,30 @@ function getBoardRelativeAxes() {
 function moveObjRelativeMm(obj, rightMm, forwardMm, upMm = 0) {
   if (!obj) return;
   const { right, fwd } = getBoardRelativeAxes();
-  obj.px = clamp(Math.round((obj.px || 0) + right.x * rightMm + fwd.x * forwardMm), -150, 150);
-  obj.pz = clamp(Math.round((obj.pz || 0) + right.z * rightMm + fwd.z * forwardMm), -120, 120);
-  if (upMm !== 0) obj.py = clamp(Math.round((obj.py || 0) + upMm), 0, 160);
+  const b = getWorkspaceBounds();
+  obj.px = clamp(Math.round((obj.px || 0) + right.x * rightMm + fwd.x * forwardMm), b.minX, b.maxX);
+  obj.pz = clamp(Math.round((obj.pz || 0) + right.z * rightMm + fwd.z * forwardMm), b.minZ, b.maxZ);
+  if (upMm !== 0) obj.py = clamp(Math.round((obj.py || 0) + upMm), b.minY, b.maxY);
 }
 
-function computePlacementSlotCoords(slot) {
+function computePlacementSlotCoords(slot, pinName = null) {
+  if (pinName) {
+    const pin = findSpatialPin(pinName);
+    if (pin) return { px: pin.px || 0, py: pin.py || 0, pz: pin.pz || 0 };
+  }
   if (!slot || slot === 'auto') return null;
   const s = String(slot).toLowerCase();
   if (s === 'center' || s === 'middle') return { px: 0, pz: 0 };
   const { right, fwd } = getBoardRelativeAxes();
+  const b = getWorkspaceBounds();
   let rMm = 0, fMm = 0;
   if (s.includes('left')) rMm -= 68;
   if (s.includes('right')) rMm += 68;
   if (s.includes('back') || s.includes('far') || s.includes('behind')) fMm += 54;
   if (s.includes('front') || s.includes('near') || s.includes('closer')) fMm -= 54;
   return {
-    px: clamp(Math.round(right.x * rMm + fwd.x * fMm), -135, 135),
-    pz: clamp(Math.round(right.z * rMm + fwd.z * fMm), -105, 105)
+    px: clamp(Math.round(right.x * rMm + fwd.x * fMm), b.minX, b.maxX),
+    pz: clamp(Math.round(right.z * rMm + fwd.z * fMm), b.minZ, b.maxZ)
   };
 }
 
@@ -414,6 +432,30 @@ function parseSingleLocalClause(rawClause) {
 
   const core = text.replace(/^(?:please|can you|could you|would you|hey sync|sync|ok|okay)\s+/i, '').trim();
   const inlineTarget = findInlineTargetInText(core);
+  const inlinePin = findInlinePinInText(core);
+
+  // Room-Scale Workspace & Spatial Pins
+  if (/\b(room mode|room scale|room workspace|unlock room|4 meter|4m)\b/.test(core)) {
+    return { type: 'workspace_scope', value: 'room' };
+  }
+  if (/\b(board mode|board scale|board workspace|tabletop mode)\b/.test(core)) {
+    return { type: 'workspace_scope', value: 'board' };
+  }
+  if (/\broom grid\b/.test(core)) {
+    if (/\b(off|hide|disable)\b/.test(core)) return { type: 'room_grid', value: false };
+    if (/\b(on|show|enable)\b/.test(core)) return { type: 'room_grid', value: true };
+    return { type: 'room_grid', value: 'toggle' };
+  }
+  if (/\b(clear pins|delete pins|remove all pins|remove pins)\b/.test(core)) {
+    return { type: 'pin_clear' };
+  }
+  if (/\b(drop|add|place|create)\b/.test(core) && /\bpin\b/.test(core)) {
+    const lblMatch = core.match(/\b(?:called|named|labeled)\s+([a-z0-9\s]{1,18})$/i);
+    return { type: 'pin_add', name: lblMatch ? lblMatch[1].trim() : '', slot: extractPlacementSlot(core) };
+  }
+  if (inlinePin && /\b(move|put|send|place|bring)\b/.test(core) && /\b(to|at)\b/.test(core)) {
+    return { type: 'move', pin: inlinePin.name, target: inlineTarget };
+  }
 
   if (/\b(switch|go|open|start|enter|launch|change|turn on)\b/.test(core) || /^(3d view|ar view|vr mode|spatial xr|xr mode|ar mode|3d mode)$/.test(core)) {
     if (/\b(spatial xr|xr mode|xr view|arcore)\b/.test(core)) return { type: 'mode', value: 'xr' };
@@ -462,7 +504,8 @@ function parseSingleLocalClause(rawClause) {
       color: '#38bdf8',
       mat: 'metal',
       script: SCULTA_TEST_FLANGE_SCRIPT,
-      slot: extractPlacementSlot(core)
+      slot: extractPlacementSlot(core),
+      pin: inlinePin?.name || null
     };
   }
   if (/\b(reset all|tidy all|clean up|reset scene|reset everything)\b/.test(core)) return { type: 'reset_all' };
@@ -510,7 +553,7 @@ function parseSingleLocalClause(rawClause) {
   const isPutMove = /\bput\b/.test(core) && (/\b(it|this|that)\b/.test(core) || Boolean(inlineTarget));
   if (isPutMove) {
     const slot = extractPlacementSlot(core);
-    if (slot !== 'auto') return { type: 'move', slot, target: inlineTarget };
+    if (slot !== 'auto' || inlinePin) return { type: 'move', slot, pin: inlinePin?.name || null, target: inlineTarget };
   }
 
   if (!isPutMove && /\b(bring|add|place|spawn|create|make me|put|generate|drop|load|insert|new)\b/.test(core)) {
@@ -522,7 +565,7 @@ function parseSingleLocalClause(rawClause) {
 
     for (const pr of PRESET_ALIASES) {
       if (pr.words.some((w) => core.includes(w))) {
-        return { type: 'spawn', kind: 'preset', modelId: pr.id, name: pr.name, color: colInfo?.hex || '#22d3ee', sc, slot };
+        return { type: 'spawn', kind: 'preset', modelId: pr.id, name: pr.name, color: colInfo?.hex || '#22d3ee', sc, slot, pin: inlinePin?.name || null };
       }
     }
 
@@ -537,7 +580,7 @@ function parseSingleLocalClause(rawClause) {
       return {
         type: 'spawn', kind: 'text3d', spec: parsed, modelId: parsed.shape,
         name: parsed.label.replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 22),
-        color: parsed.color, sc: parsed.sc, wf: parsed.wf, slot
+        color: parsed.color, sc: parsed.sc, wf: parsed.wf, slot, pin: inlinePin?.name || null
       };
     }
   }
@@ -567,6 +610,7 @@ function parseSingleLocalClause(rawClause) {
       /^(left|right|up|down|forward|back|closer|away)(\s+\d+)?$/.test(core)) {
     let step = extractNumber(core, 40);
     if (/\bcm\b/.test(core)) step *= 10;
+    else if (/\b(m|meter|meters)\b/.test(core)) step *= 1000;
     else if (/\b(bit|little|slightly)\b/.test(core)) step = 20;
     else if (/\b(lot|far|more)\b/.test(core)) step = 65;
 
@@ -651,6 +695,36 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
   for (const a of actions) {
     if (!a || !a.type) continue;
 
+    if (a.type === 'workspace_scope') {
+      setWorkspaceScope(a.value === 'room' ? 'room' : 'board');
+      summaries.push(STATE.workspaceScope === 'room' ? 'Room Scale (4m) ON' : 'Board Scope ON');
+      continue;
+    }
+    if (a.type === 'room_grid') {
+      const next = a.value === 'toggle' ? !STATE.roomGridOn : Boolean(a.value);
+      setRoomGridVisible(next);
+      summaries.push(STATE.roomGridOn ? 'Room Grid ON' : 'Room Grid OFF');
+      continue;
+    }
+    if (a.type === 'pin_add') {
+      const coords = computePlacementSlotCoords(a.slot);
+      const sel = getSelectedObj();
+      const pin = addSpatialPin({
+        name: a.name || a.label || '',
+        px: Number.isFinite(a.px) ? a.px : (coords ? coords.px : (sel?.px || 0)),
+        py: Number.isFinite(a.py) ? a.py : 0,
+        pz: Number.isFinite(a.pz) ? a.pz : (coords ? coords.pz : (sel?.pz || 0)),
+        color: a.color || '#38bdf8'
+      });
+      if (pin) summaries.push(`Dropped Pin: ${pin.name}`);
+      continue;
+    }
+    if (a.type === 'pin_clear') {
+      clearSpatialPins();
+      summaries.push('Cleared all pins');
+      continue;
+    }
+
     if (a.type === 'mode') {
       if (a.value === 'sim') { window.AR_ACTIONS?.switchToSim?.(); summaries.push('Switched to 3D View'); }
       else if (a.value === 'ar') { window.AR_ACTIONS?.startARCam?.(); summaries.push('Switched to AR View'); }
@@ -725,7 +799,7 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
     }
     if (a.type === 'sculta') {
       VoiceBuddy3D.setState('shaping', { objId: STATE.selectedId });
-      const coords = computePlacementSlotCoords(a.slot);
+      const coords = computePlacementSlotCoords(a.slot, a.pin);
       const script = String(a.script || '').trim() || SCULTA_TEST_FLANGE_SCRIPT;
       const overrides = {
         kind: 'sculta',
@@ -737,13 +811,13 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
         spin: false,
         spec: { script, mat: a.mat || 'metal', color: a.color || '#38bdf8', unitScale: 0.001 }
       };
-      if (coords) { overrides.px = coords.px; overrides.pz = coords.pz; }
+      if (coords) { overrides.px = coords.px; overrides.pz = coords.pz; if (Number.isFinite(coords.py)) overrides.py = coords.py; }
       addSceneObject(overrides, false);
       summaries.push(`Built B-rep: ${overrides.name}`);
       continue;
     }
     if (a.type === 'cad') {
-      const coords = computePlacementSlotCoords(a.slot);
+      const coords = computePlacementSlotCoords(a.slot, a.pin);
       const overrides = {
         kind: 'cad',
         modelId: 'cad_part',
@@ -754,7 +828,7 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
         spin: false,
         spec: { ops: Array.isArray(a.ops) ? a.ops : [], mat: a.mat || 'matte', color: a.color || '#22d3ee' }
       };
-      if (coords) { overrides.px = coords.px; overrides.pz = coords.pz; }
+      if (coords) { overrides.px = coords.px; overrides.pz = coords.pz; if (Number.isFinite(coords.py)) overrides.py = coords.py; }
       addSceneObject(overrides, false);
       summaries.push(`Built CAD: ${overrides.name}`);
       continue;
@@ -795,8 +869,9 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
 
     if (a.type === 'spawn') {
       const count = clamp(Math.round(Number(a.count) || 1), 1, 4);
+      const b = getWorkspaceBounds();
       for (let i = 0; i < count; i++) {
-        const coords = computePlacementSlotCoords(a.slot);
+        const coords = computePlacementSlotCoords(a.slot, a.pin);
         const overrides = {
           kind: a.kind || 'preset',
           modelId: a.modelId || a.shape || 'gyro',
@@ -808,12 +883,13 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
         };
         if (a.spec) overrides.spec = a.spec;
         if (coords) {
-          overrides.px = clamp(coords.px + (i > 0 ? i * 38 : 0), -145, 145);
+          overrides.px = clamp(coords.px + (i > 0 ? i * 38 : 0), b.minX, b.maxX);
           overrides.pz = coords.pz;
+          if (Number.isFinite(coords.py)) overrides.py = coords.py;
         }
-        if (Number.isFinite(a.px)) overrides.px = clamp(Math.round(a.px), -150, 150);
-        if (Number.isFinite(a.py)) overrides.py = clamp(Math.round(a.py), 0, 160);
-        if (Number.isFinite(a.pz)) overrides.pz = clamp(Math.round(a.pz), -120, 120);
+        if (Number.isFinite(a.px)) overrides.px = clamp(Math.round(a.px), b.minX, b.maxX);
+        if (Number.isFinite(a.py)) overrides.py = clamp(Math.round(a.py), b.minY, b.maxY);
+        if (Number.isFinite(a.pz)) overrides.pz = clamp(Math.round(a.pz), b.minZ, b.maxZ);
         addSceneObject(overrides, false);
       }
       summaries.push(count > 1 ? `Added ${count}× ${a.name || 'Object'}` : `Added ${a.name || 'Object'}`);
@@ -875,11 +951,13 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
     const sel = resolveActionTarget(a);
     if (!sel) { summaries.push('No matching 3D object'); continue; }
 
+    const b = getWorkspaceBounds();
+
     if (a.type === 'duplicate') {
       const copy = {
         ...sel,
         name: `${sel.name} 2`.slice(0, 22),
-        px: clamp((sel.px || 0) + 45, -145, 145),
+        px: clamp((sel.px || 0) + 45, b.minX, b.maxX),
         spec: sel.spec ? { ...sel.spec } : null
       };
       delete copy.id;
@@ -893,15 +971,24 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
       needSync = true; summaries.push(`Centered ${sel.name}`);
     } else if (a.type === 'move') {
       let moved = false;
-      if (a.slot && a.slot !== 'auto') {
+      if (a.pin) {
+        const pin = findSpatialPin(a.pin);
+        if (pin) {
+          sel.px = clamp(Math.round(pin.px || 0), b.minX, b.maxX);
+          sel.py = clamp(Math.round(pin.py || 0), b.minY, b.maxY);
+          sel.pz = clamp(Math.round(pin.pz || 0), b.minZ, b.maxZ);
+          moved = true;
+        }
+      }
+      if (!moved && a.slot && a.slot !== 'auto') {
         const coords = computePlacementSlotCoords(a.slot);
         if (coords) { sel.px = coords.px; sel.pz = coords.pz; moved = true; }
       }
       if (Number.isFinite(a.px) || Number.isFinite(a.py) || Number.isFinite(a.pz) ||
           Number.isFinite(a.x) || Number.isFinite(a.y) || Number.isFinite(a.z)) {
-        if (Number.isFinite(a.px ?? a.x)) sel.px = clamp(Math.round(a.px ?? a.x), -150, 150);
-        if (Number.isFinite(a.py ?? a.y)) sel.py = clamp(Math.round(a.py ?? a.y), 0, 160);
-        if (Number.isFinite(a.pz ?? a.z)) sel.pz = clamp(Math.round(a.pz ?? a.z), -120, 120);
+        if (Number.isFinite(a.px ?? a.x)) sel.px = clamp(Math.round(a.px ?? a.x), b.minX, b.maxX);
+        if (Number.isFinite(a.py ?? a.y)) sel.py = clamp(Math.round(a.py ?? a.y), b.minY, b.maxY);
+        if (Number.isFinite(a.pz ?? a.z)) sel.pz = clamp(Math.round(a.pz ?? a.z), b.minZ, b.maxZ);
         moved = true;
       }
       let rMm = Number(a.rightMm ?? a.dx ?? 0) || 0;
@@ -921,7 +1008,7 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
         moveObjRelativeMm(sel, rMm, fMm, uMm);
         moved = true;
       }
-      if (moved) { needSync = true; summaries.push(`Moved ${sel.name}`); }
+      if (moved) { needSync = true; summaries.push(a.pin ? `Moved ${sel.name} → ${a.pin}` : `Moved ${sel.name}`); }
     } else if (a.type === 'scale') {
       const nextSc = a.mode === 'abs' ? Number(a.value) : (sel.sc || 1.0) * Number(a.value || 1.25);
       sel.sc = clamp(+nextSc.toFixed(2), 0.3, 2.5);
@@ -967,10 +1054,13 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
 function buildSlimAppContext() {
   return {
     mode: isIOSSpatialActive() ? 'ios_xr' : STATE.mode,
+    scope: STATE.workspaceScope,
+    roomGrid: STATE.roomGridOn,
     room: STATE.roomCode || '-',
     peers: (STATE.participants || []).length || 1,
     board: `${(STATE.boardConfig.sheetW_mm / 10).toFixed(0)}x${(STATE.boardConfig.sheetH_mm / 10).toFixed(0)}cm`,
     panel: STATE.arScreenOn,
+    pins: (STATE.spatialPins || []).map((p) => ({ n: p.name, p: [p.px, p.py, p.pz] })),
     objs: STATE.objects.map((o) => ({
       id: o.id, n: o.name, m: o.modelId, sel: o.id === STATE.selectedId, p: [o.px, o.py, o.pz], s: o.sc, c: o.color
     }))
@@ -981,20 +1071,25 @@ const GEMINI_BASE_SYSTEM_INSTRUCTION = `You are SpatialSync AI, a fast voice/cha
 Fix speech-to-text typos ("write"->right, "fear"->sphere, "jairo"->gyro, "off now"/bye->endConversation).
 Return ONLY valid JSON: {"reply":"short 4-14 word reply","actions":[...],"endConversation":false}
 Set "endConversation":true if the user says goodbye, thanks/that's all, off now, stop listening, stop talking, or wraps up.
-IMPORTANT: Any object action can include "target":"exact object name or id" to select & act on it.
+IMPORTANT: Any object action can include "target":"exact object name or id" to select & act on it, and "pin":"exact spatial pin name" to place/move at a named 3D pin.
 Action types:
-- spawn preset: {"type":"spawn","kind":"preset","modelId":"gyro|pavilion|atom|drone","name":"...","color":"#hex","sc":1,"slot":"auto|center|left|right|front|back","count":1}
-- spawn shape: {"type":"spawn","kind":"text3d","shape":"sphere|cube|cylinder|cone|torus|pyramid|icosahedron|table|chair|house|tree|rocket|snowman","mat":"matte|metal|glass|glow","name":"...","color":"#hex","sc":1,"slot":"auto|center|left|right|front|back","count":1}
+- room workspace & pins:
+  {"type":"workspace_scope","value":"board|room"}
+  {"type":"room_grid","value":true|false}
+  {"type":"pin_add","name":"Desk","slot":"auto|center|left|right|front|back"}
+  {"type":"pin_clear"}
+- spawn preset: {"type":"spawn","kind":"preset","modelId":"gyro|pavilion|atom|drone","name":"...","color":"#hex","sc":1,"slot":"auto|center|left|right|front|back","pin":"optional pin name","count":1}
+- spawn shape: {"type":"spawn","kind":"text3d","shape":"sphere|cube|cylinder|cone|torus|pyramid|icosahedron|table|chair|house|tree|rocket|snowman","mat":"matte|metal|glass|glow","name":"...","color":"#hex","sc":1,"slot":"auto|center|left|right|front|back","pin":"optional pin name","count":1}
 - select: {"type":"select","target":"Gyro-Core"} or {"type":"select_cycle","dir":1}
-- move: {"type":"move","target":"optional name","rightMm":40,"fwdMm":0,"upMm":0} OR {"type":"move","target":"optional","slot":"left|right|front|back|center"}
+- move: {"type":"move","target":"optional name","rightMm":40,"fwdMm":0,"upMm":0} OR {"type":"move","target":"optional","slot":"left|right|front|back|center"} OR {"type":"move","target":"optional","pin":"Desk"}
 - delete: {"type":"delete","target":"optional name (omit to delete selected)"} OR {"type":"clear_all"}
 - build precision B-rep CAD part (PREFERRED for mechanical parts, flanges, brackets, enclosures, mounts, beveled parts in mm):
-  {"type":"sculta","name":"Mounting Flange","color":"#38bdf8","mat":"metal|matte|glass","slot":"auto|center|left|right","script":"..."}
+  {"type":"sculta","name":"Mounting Flange","color":"#38bdf8","mat":"metal|matte|glass","slot":"auto|center|left|right","pin":"optional pin name","script":"..."}
   CRITICAL SCULTA-PIPE RULES:
   * Follow the official SCULTA_SPEC attached below STRICTLY. Never use '@' syntax.
   * Always assign to a variable (e.g. "part = ...") and use millimeters (20-120 mm).
   * Make cutting tools slightly taller than the base part so through-holes cut cleanly without coplanar faces.
-- build simple CSG CAD part (fallback ops in mm): {"type":"cad","name":"Phone Stand","color":"#38bdf8","mat":"matte|metal|glass","slot":"auto|center|left|right","ops":[{"op":"base","shape":"box|cylinder|sphere|cone|wedge","size":[w,h,d],"pos":[x,y,z],"rot":[rx,ry,rz]},{"op":"add|cut|intersect","shape":"...","size":[w,h,d],"pos":[x,y,z],"rot":[rx,ry,rz]}]}
+- build simple CSG CAD part (fallback ops in mm): {"type":"cad","name":"Phone Stand","color":"#38bdf8","mat":"matte|metal|glass","slot":"auto|center|left|right","pin":"optional pin name","ops":[{"op":"base","shape":"box|cylinder|sphere|cone|wedge","size":[w,h,d],"pos":[x,y,z],"rot":[rx,ry,rz]},{"op":"add|cut|intersect","shape":"...","size":[w,h,d],"pos":[x,y,z],"rot":[rx,ry,rz]}]}
 - export CAD / 3D print: {"type":"export_cad","format":"step|3mf|stl"} or {"type":"export_stl"}
 - object: move_center, scale(mode:"mult|abs",value,target), rotate(rx,ry,rz,target), spin(value,target), explode(value:0|1,target), wireframe(value,target), color(hex,word,target), visibility(value,target), duplicate(target), undo, reset_obj(target), reset_all
 - app: panel(action:"open|close|recenter|next|prev|keyboard"), mode(value:"sim|ar|vr|xr"), sim_drag(value:"orbit|edit"), tool(name:"gestures|ai_depth|flip_cam|qr",value:true|false), tool(name:"inferno",value:"off|pip|split|overlay"), overlay(value), gravity(value), board(preset:"tab|a4|a3|table|fullscreen_open|fullscreen_close").`;
@@ -1182,7 +1277,6 @@ const VoiceChat3D = (() => {
   function redraw(now = performance.now()) {
     ctx.clearRect(0, 0, CV_W, CV_H);
 
-    // Charcoal Smoked-Glass Surface + Top Specular Rim
     ctx.fillStyle = 'rgba(22, 24, 30, 0.76)';
     roundRect(4, 4, CV_W - 8, CV_H - 8, 24);
     ctx.fill();
@@ -1199,7 +1293,6 @@ const VoiceChat3D = (() => {
     roundRect(4, 4, CV_W - 8, CV_H - 8, 24);
     ctx.stroke();
 
-    // Live Mini Thinking Orb in Header
     drawMiniOrb2D(ctx, 26, 26, 11, hud.status, now * 0.001);
 
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#f8fafc';
@@ -1236,7 +1329,6 @@ const VoiceChat3D = (() => {
     currentOpacity += (targetOp - currentOpacity) * clamp(dt * 6, 0.08, 0.35);
     mat.opacity = currentOpacity; group.visible = true;
 
-    // Redraw at ~8 FPS while active so the header Mini Thinking Orb animates smoothly
     const interval = hud.status !== 'idle' ? 125 : 280;
     if ((dirty || hud.status !== 'idle') && (now - lastDrawTs) >= interval) redraw(now);
 
@@ -1384,7 +1476,7 @@ export const VoiceAI = (() => {
     if (!chatLogEl) chatLogEl = $('ai-chat-log');
     if (!chatLogEl) return;
     if (!chatMessages.length) {
-      chatLogEl.innerHTML = `<div class="ai-empty muted">Tap <b>Start Conversation</b>, tap <b>+ Sculta Flange</b> to watch the Orb shape B-rep CAD, or hold <b>👍 Thumbs Up (1.0s)</b>!</div>`;
+      chatLogEl.innerHTML = `<div class="ai-empty muted">Tap <b>Start Conversation</b>, say <b>"Drop a pin called Desk"</b>, or hold <b>👍 Thumbs Up (1.0s)</b>!</div>`;
       return;
     }
     chatLogEl.innerHTML = chatMessages.map((m) => {
@@ -1469,10 +1561,6 @@ export const VoiceAI = (() => {
     syncMiniOrbsState();
   }
 
-  /**
-   * Dry-runs any AI-generated `sculta` actions through Js/wasm/sculta.wasm (~5 ms).
-   * Morphs the 3D Thinking Orb into the 'shaping' CAD lattice during validation/repair.
-   */
   async function repairScultaActionsIfNeeded(actions, apiKey, userMessage) {
     if (!Array.isArray(actions) || !actions.length || !apiKey) return actions;
     const hasSculta = actions.some((a) => a && a.type === 'sculta' && a.script);
@@ -1771,7 +1859,7 @@ export const VoiceAI = (() => {
       }
     }
 
-    const hint = 'Try "build Sculta flange", "export STEP", "add gold rocket", or paste a free Gemini key below.';
+    const hint = 'Try "room mode", "drop a pin called Desk", "build Sculta flange", or paste a free Gemini key below.';
     pushChatBubble('bot', hint, { model: 'Local' });
     VoiceBuddy3D.setState('idle');
     VoiceChat3D.setState({ status: 'idle', liveRole: 'ai', liveText: hint }, { immediate: true });
@@ -1878,19 +1966,16 @@ export const VoiceAI = (() => {
         </div>
         <div id="ai-chat-log" class="ai-chat-log no-scroll"></div>
         <div class="ai-sugg-row no-scroll">
+          <button type="button" class="ai-sugg-btn" data-prompt="Room mode">Room Mode (4m)</button>
+          <button type="button" class="ai-sugg-btn" data-prompt="Drop a pin on the left called Desk">+ Pin: Desk</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Build Sculta flange">+ Sculta Flange</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Export STEP">Export STEP</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Model a phone stand with a slot and cable hole">+ CAD Phone Stand</button>
-          <button type="button" class="ai-sugg-btn" data-prompt="Export STL">Export STL</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Add a gold rocket on the left">+ Gold Rocket</button>
-          <button type="button" class="ai-sugg-btn" data-prompt="Move rocket right">Move Rocket Right</button>
-          <button type="button" class="ai-sugg-btn" data-prompt="Select gyro core">Select Gyro</button>
-          <button type="button" class="ai-sugg-btn" data-prompt="Delete it">Delete Selected</button>
-          <button type="button" class="ai-sugg-btn" data-prompt="Switch to AR view">Switch to AR</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Undo">Undo</button>
         </div>
         <div class="row">
-          <input id="inp-voice-cmd" class="inp" style="flex:1;min-width:140px;" placeholder="Ask AI or give any voice/app command..." />
+          <input id="inp-voice-cmd" class="inp" style="flex:1;min-width:140px;" placeholder="Ask AI or give any voice/room command..." />
           <button id="btn-voice-panel-listen" class="btn primary sm" type="button">Start Conversation</button>
           <button id="btn-voice-run-txt" class="btn emerald sm" type="button">Send</button>
         </div>
