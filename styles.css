@@ -205,7 +205,7 @@ input[type="range"]::-webkit-slider-thumb {
 }
 
 .hud-bar {
-  width: 100%; max-width: 980px;
+  width: 100%; max-width: 1180px;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
 .hud-left, .hud-right {
@@ -265,13 +265,14 @@ input[type="range"]::-webkit-slider-thumb {
   pointer-events: auto;
   width: min(94vw, 324px);
   align-self: flex-end;
-  margin-right: max(0px, calc((100% - 980px) / 2));
+  margin-right: max(0px, calc((100% - 1180px) / 2));
   background: var(--glass-strong);
   backdrop-filter: var(--blur-spatial); -webkit-backdrop-filter: var(--blur-spatial);
   border: 1px solid var(--border); border-radius: 22px;
   padding: 12px;
   box-shadow: var(--shadow-spatial), var(--rim-light);
   display: flex; flex-direction: column; gap: 9px;
+  animation: spatialPopZ 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .tools-pop-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -298,7 +299,7 @@ input[type="range"]::-webkit-slider-thumb {
 
 /* Row 2: Slim Floating Telemetry Strip */
 .hud-strip {
-  width: 100%; max-width: 980px;
+  width: 100%; max-width: 1180px;
   display: flex; align-items: center; justify-content: space-between; gap: 6px;
 }
 .strip-left, .strip-right {
@@ -348,8 +349,18 @@ input[type="range"]::-webkit-slider-thumb {
   gap: 6px !important;
 }
 
+/* Z-Depth Pop-Out Keyframes */
+@keyframes spatialPopZ {
+  0%   { opacity: 0; transform: perspective(1100px) translateY(8px) scale(0.97); }
+  100% { opacity: 1; transform: perspective(1100px) translateY(0) scale(1); }
+}
+@keyframes spatialPopLeft {
+  0%   { opacity: 0; transform: perspective(1100px) rotateY(-5deg) translateX(-10px) scale(0.97); }
+  100% { opacity: 1; transform: perspective(1100px) rotateY(0deg) translateX(0) scale(1); }
+}
+
 /* =========================================================================
-   SPATIAL FLOATING INSPECTOR DRAWER
+   SPATIAL INSPECTOR DRAWER (MOBILE PORTRAIT BOTTOM DOCK DEFAULT)
    ========================================================================= */
 #bottom-drawer {
   position: fixed; bottom: 0; left: 0; right: 0; z-index: 28;
@@ -365,7 +376,6 @@ input[type="range"]::-webkit-slider-thumb {
   box-shadow: var(--shadow-spatial), var(--rim-light);
   overflow: hidden; display: flex; flex-direction: column;
 }
-/* visionOS-style bottom window grabber ornament */
 .drawer-box::after {
   content: '';
   display: block;
@@ -382,12 +392,13 @@ input[type="range"]::-webkit-slider-thumb {
 }
 .tabs { display: flex; align-items: center; gap: 4px; overflow-x: auto; }
 .tab-btn {
+  position: relative;
   display: inline-flex; align-items: center; gap: 6px;
   padding: 7px 12px; border-radius: 999px; border: 1px solid transparent;
   background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 600;
   cursor: pointer; white-space: nowrap; transition: 0.16s ease;
 }
-.tab-btn:hover { color: #ffffff; background: rgba(255, 255, 255, 0.07); }
+.tab-btn:hover { color: #ffffff; background: rgba(255, 255, 255, 0.08); }
 .tab-btn.active {
   background: rgba(255, 255, 255, 0.18); color: #ffffff;
   border-color: rgba(255, 255, 255, 0.26);
@@ -398,7 +409,140 @@ input[type="range"]::-webkit-slider-thumb {
 
 #drawer-body { padding: 12px; max-height: 44dvh; overflow-y: auto; }
 .tab-pane { display: none; flex-direction: column; gap: 10px; }
-.tab-pane.active { display: flex; }
+.tab-pane.active {
+  display: flex;
+  animation: spatialPopZ 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* =========================================================================
+   FLOATING LEFT ORBITAL TOOL RAIL + DETACHED Z-POP INSPECTOR (TABLET / PC)
+   ========================================================================= */
+@media (min-width: 760px) {
+  #bottom-drawer {
+    top: calc(92px + var(--sat));
+    bottom: calc(16px + var(--sab));
+    left: 14px;
+    right: auto;
+    padding: 0;
+    align-items: flex-start;
+    justify-content: flex-start;
+    flex-direction: row !important;
+  }
+
+  /* Keep dynamic AR Touch Bar pinned cleanly at bottom-center */
+  #ar-touch-bar {
+    position: fixed !important;
+    bottom: calc(18px + var(--sab)) !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
+    z-index: 32;
+  }
+
+  .drawer-box {
+    width: auto;
+    max-width: none;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    overflow: visible;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 12px;
+    pointer-events: none;
+  }
+  .drawer-box::after { display: none; }
+
+  /* Floating Vertical Orbital Pill Rail */
+  .drawer-head {
+    pointer-events: auto;
+    flex-direction: column;
+    align-items: center;
+    padding: 8px 6px;
+    gap: 6px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--glass-strong);
+    backdrop-filter: var(--blur-spatial);
+    -webkit-backdrop-filter: var(--blur-spatial);
+    box-shadow: var(--shadow-spatial), var(--rim-light);
+  }
+
+  .tabs {
+    flex-direction: column;
+    overflow: visible;
+    gap: 5px;
+  }
+
+  .tab-btn {
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 50%;
+  }
+  .tab-btn .ic { width: 17px; height: 17px; }
+  .tab-btn span { display: none; }
+
+  /* Floating Spatial Hover Tooltip Pill */
+  .tab-btn::after {
+    content: attr(data-label);
+    position: absolute;
+    left: calc(100% + 12px);
+    top: 50%;
+    transform: translateY(-50%) translateX(-4px);
+    padding: 5px 11px;
+    border-radius: 999px;
+    background: rgba(16, 18, 24, 0.92);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-pill), var(--rim-subtle);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.14s ease, transform 0.14s ease;
+    z-index: 40;
+  }
+  .tab-btn:hover::after {
+    opacity: 1;
+    transform: translateY(-50%) translateX(0);
+  }
+
+  #btn-drawer-toggle {
+    width: 36px;
+    height: 36px;
+    margin-top: 2px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  #btn-drawer-toggle #drawer-chevron { transform: rotate(90deg); }
+  #btn-drawer-toggle.collapsed #drawer-chevron { transform: rotate(-90deg); }
+
+  /* Detached Z-Depth Floating Inspector Card */
+  #drawer-body {
+    pointer-events: auto;
+    width: 356px;
+    max-height: calc(100dvh - 118px - var(--sat) - var(--sab));
+    padding: 13px;
+    border-radius: 24px;
+    background: var(--glass-strong);
+    backdrop-filter: var(--blur-spatial);
+    -webkit-backdrop-filter: var(--blur-spatial);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-spatial), var(--rim-light);
+    animation: spatialPopLeft 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .tab-pane.active {
+    animation: spatialPopLeft 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* Single-column clean cards inside the 356px side inspector */
+  #drawer-body .grid-2 { grid-template-columns: 1fr; }
+}
 
 /* Spatial Glass Cards, Grids & Sliders */
 .card {
