@@ -1,8 +1,67 @@
+```javascript
 import * as THREE from 'three';
 import { clamp, toast } from './state.js';
 
 let csgLibPromise = null;
 let stlExporterPromise = null;
+let scultaReadyPromise = null;
+
+const SCULTA_WASM_PATH = './Js/wasm/sculta.wasm';
+
+/**
+ * Lazily initializes the Sculta WASM engine once.
+ * Returns true if ready, false if unavailable (triggers CSG fallback).
+ */
+export async function ensureScultaReady() {
+  if (!window.ScultaEngine) return false;
+  if (!scultaReadyPromise) {
+    scultaReadyPromise = window.ScultaEngine.init(SCULTA_WASM_PATH)
+      .then(() => {
+        console.log('[CADBuilder] Sculta WASM ready.');
+        return true;
+      })
+      .catch((err) => {
+        console.warn('[CADBuilder] Sculta WASM init failed, using CSG fallback:', err);
+        return false;
+      });
+  }
+  return scultaReadyPromise;
+}
+
+function scultaMeshToThreeGeometry(meshData) {
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(meshData.positions, 3));
+
+  if (meshData.normals && meshData.normals.length > 0) {
+    geom.setAttribute('normal', new THREE.Float32BufferAttribute(meshData.normals, 3));
+  }
+  if (meshData.indices && meshData.indices.length > 0) {
+    geom.setIndex(new THREE.Uint32BufferAttribute(meshData.indices, 1));
+  }
+  if (!meshData.normals || meshData.normals.length === 0) {
+    geom.computeVertexNormals();
+  }
+
+  geom.computeBoundingBox();
+  geom.computeBoundingSphere();
+  return geom;
+}
+
+async function buildWithSculta(spec, mat) {
+  const ready = await ensureScultaReady();
+  if (!ready) throw new Error('Sculta engine not available');
+
+  const meshData = await window.ScultaEngine.buildPart(spec);
+  if (!meshData || !meshData.positions || meshData.positions.length === 0) {
+    throw new Error('Sculta returned empty geometry');
+  }
+
+  const geometry = scultaMeshToThreeGeometry(meshData);
+  const mesh = new THREE.Mesh(geometry, mat);
+  mesh.userData.engine = 'sculta';
+  mesh.userData.spec = spec;
+  return mesh;
+}
 
 async function getCSG() {
   if (!csgLibPromise) {
@@ -115,11 +174,24 @@ function groundAndCenter(meshOrGroup) {
 }
 
 export async function buildCADMesh(spec, { color = '#22d3ee', wf = false } = {}) {
+  const mat = makeCADMaterial(color || spec?.color, spec?.mat || 'matte', Boolean(wf));
+
+  // 1. Try Sculta WASM first (unless explicitly forced to 'csg')
+  if (spec?.engine !== 'csg' && window.ScultaEngine) {
+    try {
+      const scultaMesh = await buildWithSculta(spec, mat);
+      console.log('[CADBuilder] Rendered part using: sculta');
+      return { root: groundAndCenter(scultaMesh), anim: [], exp: [] };
+    } catch (err) {
+      console.warn('[CADBuilder] Falling back to legacy CSG builder:', err?.message || err);
+    }
+  }
+
+  // 2. Automatic fallback to existing CSG builder
   const ops = Array.isArray(spec?.ops) && spec.ops.length
     ? spec.ops.slice(0, 14)
     : [{ op: 'base', shape: 'box', size: [50, 50, 50], pos: [0, 25, 0], rot: [0, 0, 0] }];
 
-  const mat = makeCADMaterial(color || spec?.color, spec?.mat || 'matte', Boolean(wf));
   const csg = await getCSG();
 
   // Fallback if offline / CDN unavailable: render positive shapes cleanly
@@ -171,6 +243,7 @@ export async function buildCADMesh(spec, { color = '#22d3ee', wf = false } = {})
 
   resultBrush.geometry.computeVertexNormals();
   const finalMesh = new THREE.Mesh(resultBrush.geometry, mat);
+  finalMesh.userData.engine = 'csg-fallback';
   return { root: groundAndCenter(finalMesh), anim: [], exp: [] };
 }
 
@@ -216,3 +289,4 @@ export async function exportObjectToSTL(pivot, name = 'SpatialSync_Part') {
     return false;
   }
 }
+```
