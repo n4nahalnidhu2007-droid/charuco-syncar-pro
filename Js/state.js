@@ -58,10 +58,11 @@ export function createUniqueDeviceId() {
 
 export const COLORS = ['#22d3ee', '#34d399', '#fbbf24', '#fb7185', '#a78bfa', '#f472b6', '#f8fafc'];
 export const DEV_LABELS = { host: 'Host', phone: 'Phone', tablet: 'Tablet', laptop: 'Laptop', desktop: 'Desktop', smartglass: 'Smart Glass', other: 'Other' };
-export const DEV_ICONS  = { host: '👑', phone: '📱', tablet: '📟', laptop: '💻', desktop: '🖥', smartglass: '🕶', other: '📡' };
+export const DEV_ICONS  = { host: '👑', phone: '📱', tablet: '📲', laptop: '💻', desktop: '🖥️', smartglass: '👓', other: '🔌' };
 export const MODE_NAMES = { sim: '3D View', ar: 'AR View', vr: 'VR Mode' };
 export const MAX_ARUCO_IDS = 250;
 export const MAX_OBJECTS = 10;
+export const MAX_SPATIAL_PINS = 12;
 export const MAX_SYNC_BYTES = 350 * 1024;
 
 export const STATE = {
@@ -74,6 +75,7 @@ export const STATE = {
   fovDeg: 60,
   ipdMm: 64,
   liveFps: 60,
+  xrPlacing: false,
 
   role: 'host',
   viewerDevice: 'phone',
@@ -91,6 +93,12 @@ export const STATE = {
 
   objects: [],
   selectedId: null,
+
+  // Room-Scale Workspace & 3D Spatial Pins
+  workspaceScope: 'board', // 'board' | 'room'
+  roomGridOn: false,
+  spatialPins: [],
+  pinDropMode: false,
 
   arLocked: false,
   lastLockTime: 0,
@@ -130,6 +138,13 @@ export const isHost = () => STATE.role === 'host';
 export const canUseVR = () => STATE.role === 'host' || STATE.viewerDevice === 'phone';
 export const isARTrackingMode = () => STATE.mode === 'ar' || STATE.mode === 'vr';
 export const getSelectedObj = () => STATE.objects.find((o) => o.id === STATE.selectedId) || STATE.objects[0] || null;
+
+export function getWorkspaceBounds() {
+  if (STATE.workspaceScope === 'room') {
+    return { minX: -3000, maxX: 3000, minY: 0, maxY: 2000, minZ: -3000, maxZ: 3000 };
+  }
+  return { minX: -150, maxX: 150, minY: 0, maxY: 160, minZ: -120, maxZ: 120 };
+}
 
 // Live highlight helper for Tab 5 Visual Gesture Guide cards
 let lastHighlightedGest = null;
