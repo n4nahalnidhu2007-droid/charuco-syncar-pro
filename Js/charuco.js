@@ -164,7 +164,7 @@ export function printExactBoard() {
 }
 
 /* =========================================================================
-   PURE-JS 6-DOF CHARUCO TRACKER (SUB-PIXEL EDGES + ROI + OUTLIER REJECTION)
+   PURE-JS 6-DOF CHARUCO TRACKER (SUB-PIXEL EDGES + ROI + ADAPTIVE RES)
    ========================================================================= */
 function solveLin(A, b) {
   const n = b.length, M = A.map((r, i) => [...r, b[i]]);
@@ -271,6 +271,12 @@ class CharucoTracker {
     this.w = 0; this.h = 0; this.roi = null; this.roiFrames = 0;
     this._prof = new Float32Array(11);
     this._grad = new Float32Array(9);
+    this._cells = new Float32Array(36);
+    // Adaptive tracking resolution state
+    this.maxW = 960;
+    this.maxH = 640;
+    this.slowFrames = 0;
+    this.fastFrames = 0;
   }
   resetROI() { this.roi = null; this.roiFrames = 0; }
   ensure(w, h) {
@@ -453,7 +459,8 @@ class CharucoTracker {
   }
   processFrame(video, fovDeg) {
     if (!video || video.readyState < 2 || !video.videoWidth) return { detected: [], pose: null, w: 0, h: 0, usedRoi: false, roi: null };
-    const sc = Math.min(1, 960 / video.videoWidth, 640 / video.videoHeight);
+    const t0 = performance.now();
+    const sc = Math.min(1, this.maxW / video.videoWidth, this.maxH / video.videoHeight);
     const W = Math.max(240, Math.round(video.videoWidth * sc));
     const H = Math.max(180, Math.round(video.videoHeight * sc));
     this.ensure(W, H);
@@ -494,6 +501,29 @@ class CharucoTracker {
       this.roiFrames = 0;
     }
     const pose = detected.length ? this.estimatePose(detected, W, H, fovDeg) : null;
+
+    // Adaptive resolution governor: step down to 640x480 under load, recover when smooth
+    const dtMs = performance.now() - t0;
+    if (dtMs > 24 || STATE.liveFps < 26) {
+      this.slowFrames++;
+      this.fastFrames = 0;
+      if (this.slowFrames >= 8 && this.maxW > 640) {
+        this.maxW = 640;
+        this.maxH = 480;
+        this.slowFrames = 0;
+      }
+    } else if (dtMs < 14 && STATE.liveFps >= 40) {
+      this.fastFrames++;
+      this.slowFrames = 0;
+      if (this.fastFrames >= 30 && this.maxW < 960) {
+        this.maxW = 960;
+        this.maxH = 640;
+        this.fastFrames = 0;
+      }
+    } else {
+      this.slowFrames = Math.max(0, this.slowFrames - 1);
+    }
+
     return { detected, pose, w: W, h: H, usedRoi, roi: this.roi };
   }
   findQuads(W, H, fullW, fullH) {
@@ -557,7 +587,7 @@ class CharucoTracker {
   decodeQuad(quad, W, H) {
     const Hm = hom4([[0, 0], [6, 0], [6, 6], [0, 6]], quad);
     if (!Hm) return null;
-    const { gray } = this, cells = new Float32Array(36);
+    const { gray, _cells: cells } = this;
     let minV = 255, maxV = 0;
     for (let r = 0; r < 6; r++) for (let c = 0; c < 6; c++) {
       const u = c + 0.5, v = r + 0.5, d = Hm[6] * u + Hm[7] * v + Hm[8];
