@@ -454,4 +454,1283 @@ function buildPresetOrTextMesh(o) {
       add(new THREE.ConeGeometry(0.024, 0.032, 16), mainM, 0, 0.064, 0, [0, 0.038, 0]);
     } else if (s === 'rocket') {
       add(new THREE.CylinderGeometry(0.015, 0.017, 0.062, 18), mainM, 0, 0.038, 0, [0, 0.015, 0]);
-      add(new THREE.ConeGeometry(
+      add(new THREE.ConeGeometry(0.015, 0.026, 18), dark, 0, 0.082, 0, [0, 0.055, 0]);
+    } else {
+      add(new THREE.SphereGeometry(0.024, 18, 14), mainM, 0, 0.024, 0);
+      add(new THREE.SphereGeometry(0.016, 18, 14), mainM, 0, 0.054, 0, [0, 0.024, 0]);
+      add(new THREE.SphereGeometry(0.011, 16, 12), mainM, 0, 0.076, 0, [0, 0.048, 0]);
+    }
+    enableShadowsOnGroup(root);
+    return { root, anim, exp };
+  }
+
+  if (o.modelId === 'pavilion') {
+    add(new THREE.BoxGeometry(0.105, 0.007, 0.078), dark, 0, 0.0035, 0, [0, -0.012, 0]);
+    [[-0.036, -0.022], [0.036, -0.022], [-0.036, 0.022], [0.036, 0.022]].forEach(([px, pz]) => add(new THREE.BoxGeometry(0.006, 0.044, 0.006), metal, px, 0.029, pz, [px * 0.7, 0.02, pz * 0.7]));
+    add(new THREE.BoxGeometry(0.062, 0.038, 0.038), glass, 0, 0.028, 0, [0, 0.025, 0]);
+    const mn = add(new THREE.OctahedronGeometry(0.013, 0), glow, 0, 0.029, 0, [0, 0.05, 0]); anim.push({ m: mn, sx: 0, sy: 1.25, sz: 0 });
+    add(new THREE.BoxGeometry(0.112, 0.006, 0.082), am, 0.006, 0.054, 0, [0, 0.052, 0]);
+  } else if (o.modelId === 'atom') {
+    const br = add(new THREE.TorusGeometry(0.038, 0.003, 10, 32), dark, 0, 0.003, 0, [0, -0.012, 0]); br.rotation.x = Math.PI / 2;
+    add(new THREE.CylinderGeometry(0.0035, 0.008, 0.048, 12), metal, 0, 0.026, 0, [0, -0.004, 0]);
+    add(new THREE.SphereGeometry(0.015, 20, 20), glow, 0, 0.064, 0, [0, 0.022, 0]);
+    [{ r: 0.033, tx: 0.45, tz: 0.2, s: 2.1 }, { r: 0.044, tx: -0.6, tz: 0.48, s: -1.6 }, { r: 0.054, tx: 0.8, tz: -0.5, s: 1.2 }].forEach((ob, i) => {
+      const piv = new THREE.Group(); piv.position.y = 0.064; piv.rotation.set(ob.tx, 0, ob.tz);
+      const tr = new THREE.Mesh(new THREE.TorusGeometry(ob.r, 0.0012, 8, 36), am); tr.rotation.x = Math.PI / 2; piv.add(tr);
+      const el = new THREE.Mesh(new THREE.SphereGeometry(0.0052, 12, 12), glow); el.position.set(ob.r, 0, 0); piv.add(el);
+      piv.userData.rest = piv.position.clone(); piv.userData.exp = new THREE.Vector3(0, 0.014 * (i + 1), 0);
+      exp.push(piv); root.add(piv); anim.push({ m: piv, sx: 0, sy: ob.s, sz: 0 });
+    });
+  } else if (o.modelId === 'drone') {
+    add(new THREE.CylinderGeometry(0.048, 0.052, 0.004, 24), dark, 0, 0.002, 0, [0, -0.012, 0]);
+    add(new THREE.BoxGeometry(0.034, 0.011, 0.042), dark, 0, 0.048, 0, [0, 0.015, 0]);
+    add(new THREE.SphereGeometry(0.014, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2), am, 0, 0.053, -0.002, [0, 0.038, 0]);
+    [[-0.032, -0.03], [0.032, -0.03], [-0.032, 0.03], [0.032, 0.03]].forEach(([ax, az]) => {
+      const ag = new THREE.Group(); ag.position.set(ax, 0.048, az);
+      const duct = new THREE.Mesh(new THREE.TorusGeometry(0.015, 0.002, 8, 22), am); duct.rotation.x = Math.PI / 2; ag.add(duct);
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.001, 0.0032), glow); blade.position.y = 0.002; ag.add(blade);
+      ag.userData.rest = ag.position.clone(); ag.userData.exp = new THREE.Vector3(ax * 0.75, 0.02, az * 0.75);
+      exp.push(ag); root.add(ag); anim.push({ m: blade, sx: 0, sy: 18, sz: 0 });
+    });
+  } else {
+    add(new THREE.CylinderGeometry(0.040, 0.048, 0.009, 24), dark, 0, 0.0045, 0, [0, -0.014, 0]);
+    add(new THREE.CylinderGeometry(0.010, 0.018, 0.022, 16), metal, 0, 0.02, 0, [0, -0.004, 0]);
+    const r1 = add(new THREE.TorusGeometry(0.04, 0.0034, 12, 36), metal, 0, 0.068, 0, [0.028, 0.022, 0]); anim.push({ m: r1, sx: 0.85, sy: 0.55, sz: 0 });
+    const r2 = add(new THREE.TorusGeometry(0.029, 0.0028, 12, 32), am, 0, 0.068, 0, [-0.026, 0.018, 0]); r2.rotation.x = Math.PI / 2; anim.push({ m: r2, sx: -0.65, sy: 1.35, sz: 0.35 });
+    const c = add(new THREE.IcosahedronGeometry(0.012, 0), glow, 0, 0.068, 0, [0, 0.056, 0]); anim.push({ m: c, sx: -1, sy: 1.8, sz: 0 });
+  }
+  enableShadowsOnGroup(root);
+  return { root, anim, exp };
+}
+
+const gltfLoader = new GLTFLoader(), objLoader = new OBJLoader(), stlLoader = new STLLoader();
+export const localBlobCache = new Map();
+export const objectRuntimes = new Map();
+
+async function loadCustomMesh(o) {
+  const ext = (o.fileExt || 'glb').toLowerCase();
+  let buf = null;
+  if (o.kind === 'custom_url' && o.url) {
+    const res = await fetch(o.url); if (!res.ok) throw new Error('HTTP ' + res.status);
+    buf = await res.arrayBuffer();
+  } else if (o.fileData) {
+    const s = atob(o.fileData), arr = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) arr[i] = s.charCodeAt(i);
+    buf = arr.buffer;
+  } else if (localBlobCache.has(o.id)) {
+    buf = localBlobCache.get(o.id);
+  } else throw new Error('Local-only file');
+
+  let raw = null;
+  if (ext === 'glb' || ext === 'gltf') raw = await new Promise((res, rej) => gltfLoader.parse(buf, '', (g) => res(g.scene || g.scenes[0]), rej));
+  else if (ext === 'obj') {
+    raw = objLoader.parse(new TextDecoder().decode(buf));
+    const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(o.color), roughness: 0.36, metalness: 0.32, envMapIntensity: 1.2, wireframe: o.wf });
+    raw.traverse((ch) => { if (ch.isMesh) ch.material = mat; });
+  } else if (ext === 'stl') {
+    const g = stlLoader.parse(buf); g.computeVertexNormals();
+    raw = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: new THREE.Color(o.color), roughness: 0.32, metalness: 0.45, envMapIntensity: 1.2, wireframe: o.wf }));
+  }
+  const wrap = new THREE.Group(); wrap.add(raw); wrap.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(raw), sz = new THREE.Vector3(), ct = new THREE.Vector3();
+  box.getSize(sz); box.getCenter(ct);
+  const sc = 0.065 / Math.max(sz.x, sz.y, sz.z, 1e-5);
+  raw.scale.multiplyScalar(sc);
+  raw.position.set(-ct.x * sc, -box.min.y * sc, -ct.z * sc);
+  enableShadowsOnGroup(wrap);
+  return { root: wrap, anim: [], exp: [] };
+}
+
+const objSig = (o) => `${o.kind}|${o.modelId}|${o.color}|${o.wf}|${o.url || ''}|${o.fileExt || ''}|${o.spec ? JSON.stringify(o.spec) : ''}`;
+
+export async function reconcileSceneObjects() {
+  const ids = new Set(STATE.objects.map((o) => o.id));
+  for (const [id, rt] of objectRuntimes.entries()) {
+    if (!ids.has(id)) { anchorGroup.remove(rt.pivot); dispose3D(rt.root); objectRuntimes.delete(id); }
+  }
+  for (const o of STATE.objects) {
+    const sig = objSig(o);
+    let rt = objectRuntimes.get(o.id);
+    if (!rt) {
+      const pivot = new THREE.Group();
+      pivot.userData.sceneObjId = o.id;
+      anchorGroup.add(pivot);
+      rt = { pivot, root: null, anim: [], exp: [], spin: 0, sig: '', disp: { px: o.px, py: o.py, pz: o.pz, rx: o.rx, ry: o.ry, rz: o.rz, sc: o.sc, ex: o.ex } };
+      objectRuntimes.set(o.id, rt);
+    }
+    rt.pivot.userData.sceneObjId = o.id;
+    rt.pivot.visible = o.vis !== false;
+    if (rt.sig !== sig) {
+      rt.sig = sig;
+      if (rt.root) { rt.pivot.remove(rt.root); dispose3D(rt.root); rt.root = null; }
+      try {
+        const built = (o.kind === 'preset' || o.kind === 'text3d')
+          ? buildPresetOrTextMesh(o)
+          : (o.kind === 'cad' ? await buildCADMesh(o.spec, { color: o.color, wf: o.wf }) : await loadCustomMesh(o));
+
+        if (objectRuntimes.get(o.id) === rt && rt.sig === sig) {
+          rt.root = built.root; rt.anim = built.anim; rt.exp = built.exp; rt.pivot.add(rt.root);
+        } else dispose3D(built.root);
+      } catch (_) {
+        const fb = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.04), new THREE.MeshStandardMaterial({ color: 0xf59e0b, wireframe: true }));
+        fb.position.y = 0.02; rt.root = fb; rt.pivot.add(fb);
+      }
+    }
+  }
+}
+
+export function addSceneObject(overrides = {}, silent = false) {
+  if (!isHost() && !silent) return;
+  if (STATE.objects.length >= MAX_OBJECTS) { toast(`Max ${MAX_OBJECTS} objects reached`, 'warn'); return; }
+  if (!silent) pushUndoSnapshot();
+  const idx = STATE.objects.length;
+  const ang = idx * 2.4, rad = idx === 0 ? 0 : Math.min(84, 34 + idx * 8);
+  const obj = {
+    id: uidGen('obj'), kind: 'preset', name: 'Gyro-Core', modelId: 'gyro',
+    spec: null, url: null, fileExt: null, fileData: null, localOnly: false, vis: true,
+    px: Math.round(Math.cos(ang) * rad), py: 0, pz: Math.round(Math.sin(ang) * rad * 0.65),
+    rx: 0, ry: 0, rz: 0, sc: 1.0, color: '#22d3ee', spin: true, wf: false, ex: 0,
+    ...overrides
+  };
+  STATE.objects.push(obj);
+  STATE.selectedId = obj.id;
+  reconcileSceneObjects();
+  renderObjList();
+  syncSlidersFromSelected();
+  if (!silent) { hooks.syncRoomState(); toast(`Added ${obj.name}`, 'ok'); }
+}
+
+export function renderObjList() {
+  if ($('obj-count')) $('obj-count').textContent = `${STATE.objects.length} / ${MAX_OBJECTS}`;
+  const box = $('obj-list');
+  if (!box) return;
+  if (!STATE.objects.length) { box.innerHTML = '<div class="muted">No objects on board.</div>'; return; }
+  box.innerHTML = STATE.objects.map((o) => `
+    <div class="obj-item ${o.id === STATE.selectedId ? 'sel' : ''}" data-sel="${o.id}">
+      <span class="obj-name"><span class="dot" style="color:${o.color}"></span><b>${escapeHtml(o.name)}</b></span>
+      <div class="row">
+        <button class="btn sm" data-act="vis" data-id="${o.id}">${o.vis === false ? 'Hidden' : 'Visible'}</button>
+        <button class="btn sm danger" data-act="del" data-id="${o.id}">✕</button>
+      </div>
+    </div>`).join('');
+  box.querySelectorAll('[data-sel]').forEach((row) => row.addEventListener('click', (e) => {
+    if (e.target.closest('button')) return;
+    STATE.selectedId = row.dataset.sel; renderObjList(); syncSlidersFromSelected(); hooks.syncRoomState();
+  }));
+  box.querySelectorAll('[data-act]').forEach((btn) => btn.addEventListener('click', (e) => {
+    e.stopPropagation(); if (!isHost()) return;
+    const idx = STATE.objects.findIndex((x) => x.id === btn.dataset.id);
+    if (idx === -1) return;
+    pushUndoSnapshot();
+    if (btn.dataset.act === 'vis') STATE.objects[idx].vis = STATE.objects[idx].vis === false;
+    else if (btn.dataset.act === 'del') {
+      localBlobCache.delete(btn.dataset.id);
+      STATE.objects.splice(idx, 1);
+      if (STATE.selectedId === btn.dataset.id) STATE.selectedId = STATE.objects[0]?.id || null;
+    }
+    reconcileSceneObjects(); renderObjList(); syncSlidersFromSelected(); hooks.syncRoomState();
+  }));
+}
+
+export function syncSlidersFromSelected() {
+  const sel = getSelectedObj();
+  if (!sel) return;
+  const setS = (k, val, txt) => { if ($('sl-' + k)) $('sl-' + k).value = val; if ($('val-' + k)) $('val-' + k).textContent = txt; };
+  setS('px', sel.px, `${Math.round(sel.px)} mm`);
+  setS('py', sel.py, `${Math.round(sel.py)} mm`);
+  setS('pz', sel.pz, `${Math.round(sel.pz)} mm`);
+  setS('rx', sel.rx, `${Math.round(sel.rx)}°`);
+  setS('ry', sel.ry, `${Math.round(sel.ry)}°`);
+  setS('rz', sel.rz, `${Math.round(sel.rz)}°`);
+  setS('sc', sel.sc, `${Number(sel.sc).toFixed(2)}x`);
+  $('btn-spin')?.classList.toggle('active', Boolean(sel.spin));
+  $('btn-wire')?.classList.toggle('active', Boolean(sel.wf));
+  $('btn-explode')?.classList.toggle('active', sel.ex > 0.5);
+  document.querySelectorAll('#color-swatches .swatch').forEach((sw) => {
+    sw.classList.toggle('active', sw.dataset.col.toLowerCase() === (sel.color || '').toLowerCase());
+  });
+}
+
+/* =========================================================================
+   ZERO-LAG LAZY-LOADED APPLE AR QUICK LOOK (.USDZ) FOR IPHONE / IPAD
+   ========================================================================= */
+let quickLookBusy = false;
+
+export async function launchAppleQuickLookUSDZ() {
+  if (quickLookBusy) return;
+  const visibleRts = STATE.objects
+    .filter((o) => o.vis !== false)
+    .map((o) => objectRuntimes.get(o.id))
+    .filter((rt) => rt && rt.pivot && rt.root);
+
+  if (!visibleRts.length) {
+    toast('No visible 3D objects to open in Quick Look', 'warn');
+    return;
+  }
+
+  quickLookBusy = true;
+  toast('Preparing Apple AR Quick Look (.usdz)…', 'info');
+  try {
+    const { USDZExporter } = await import('three/addons/exporters/USDZExporter.js');
+    const exporter = new USDZExporter();
+
+    const exportGroup = new THREE.Group();
+    for (const rt of visibleRts) {
+      rt.pivot.updateMatrixWorld(true);
+      const clonePivot = rt.pivot.clone(true);
+      exportGroup.add(clonePivot);
+    }
+
+    let usdzBytes = null;
+    if (typeof exporter.parseAsync === 'function') {
+      usdzBytes = await exporter.parseAsync(exportGroup);
+    } else {
+      usdzBytes = await exporter.parse(exportGroup);
+    }
+
+    const blob = new Blob([usdzBytes], { type: 'model/vnd.usdz+zip' });
+    const url = URL.createObjectURL(blob);
+
+    const a = document.createElement('a');
+    a.setAttribute('rel', 'ar');
+    a.setAttribute('href', url);
+    a.setAttribute('download', 'SpatialSync_Scene.usdz');
+    const img = document.createElement('img');
+    img.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+    img.alt = '';
+    img.style.display = 'none';
+    a.appendChild(img);
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    toast(isIOSDevice() ? 'Opening Apple AR Quick Look (Solo ARKit)…' : 'Exported .usdz file (Open on iPhone for Quick Look)', 'ok');
+  } catch (err) {
+    console.error('USDZ export error:', err);
+    toast('AR Quick Look export failed: ' + (err?.message || 'Unsupported mesh'), 'err');
+  } finally {
+    quickLookBusy = false;
+  }
+}
+
+/* =========================================================================
+   CAMERA-RELATIVE 3D ROTATION, BOARD-PLANE SLIDING & TAP RAYCAST SELECTION
+   ========================================================================= */
+const _tmpQ = new THREE.Quaternion();
+const _qYaw = new THREE.Quaternion();
+const _qPitch = new THREE.Quaternion();
+const _qRoll = new THREE.Quaternion();
+const _camRight = new THREE.Vector3();
+const _camUp = new THREE.Vector3();
+const _camFwd = new THREE.Vector3();
+const _tmpEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+const _camWorldQ = new THREE.Quaternion();
+const _camWorldPos = new THREE.Vector3();
+const _anchorWorldPos = new THREE.Vector3();
+const _invAnchorQ = new THREE.Quaternion();
+const _pickRay = new THREE.Raycaster();
+const _pickNdc = new THREE.Vector2();
+
+function getActiveRenderCamera() {
+  if (renderer.xr.isPresenting) {
+    const xrCam = renderer.xr.getCamera();
+    return (xrCam && xrCam.cameras && xrCam.cameras.length > 0) ? xrCam.cameras[0] : xrCam;
+  }
+  return camera;
+}
+
+export function bakeAutoSpinIfNeeded(sel) {
+  if (!sel || !sel.spin) return;
+  sel.spin = false;
+  const rt = objectRuntimes.get(sel.id);
+  if (rt && rt.spin) {
+    sel.ry = wrapDeg((sel.ry || 0) + (rt.spin * 180) / Math.PI);
+    rt.disp.ry = sel.ry;
+    rt.spin = 0;
+  }
+  syncSlidersFromSelected();
+}
+
+export function rotateObjectCameraRelative(sel, dYawRad, dPitchRad, dRollRad = 0) {
+  if (!sel) return;
+  bakeAutoSpinIfNeeded(sel);
+  const activeCam = getActiveRenderCamera();
+  activeCam.updateMatrixWorld();
+  activeCam.getWorldQuaternion(_camWorldQ);
+
+  _camRight.set(1, 0, 0).applyQuaternion(_camWorldQ).normalize();
+  _camUp.set(0, 1, 0).applyQuaternion(_camWorldQ).normalize();
+  _camFwd.set(0, 0, -1).applyQuaternion(_camWorldQ).normalize();
+
+  _tmpEuler.set(
+    THREE.MathUtils.degToRad(sel.rx || 0),
+    THREE.MathUtils.degToRad(sel.ry || 0),
+    THREE.MathUtils.degToRad(sel.rz || 0),
+    'XYZ'
+  );
+  _tmpQ.setFromEuler(_tmpEuler);
+
+  if (Math.abs(dYawRad) > 1e-6) {
+    _qYaw.setFromAxisAngle(_camUp, dYawRad);
+    _tmpQ.premultiply(_qYaw);
+  }
+  if (Math.abs(dPitchRad) > 1e-6) {
+    _qPitch.setFromAxisAngle(_camRight, dPitchRad);
+    _tmpQ.premultiply(_qPitch);
+  }
+  if (Math.abs(dRollRad) > 1e-6) {
+    _qRoll.setFromAxisAngle(_camFwd, dRollRad);
+    _tmpQ.premultiply(_qRoll);
+  }
+  _tmpQ.normalize();
+  _tmpEuler.setFromQuaternion(_tmpQ, 'XYZ');
+  sel.rx = wrapDeg(THREE.MathUtils.radToDeg(_tmpEuler.x));
+  sel.ry = wrapDeg(THREE.MathUtils.radToDeg(_tmpEuler.y));
+  sel.rz = wrapDeg(THREE.MathUtils.radToDeg(_tmpEuler.z));
+}
+
+export function moveObjectCameraRelativeXZ(sel, dxPx, dyPx) {
+  if (!sel) return;
+  const activeCam = getActiveRenderCamera();
+  activeCam.updateMatrixWorld(true);
+  anchorGroup.updateMatrixWorld(true);
+
+  activeCam.getWorldQuaternion(_camWorldQ);
+  activeCam.getWorldPosition(_camWorldPos);
+  anchorGroup.getWorldPosition(_anchorWorldPos);
+  anchorGroup.getWorldQuaternion(_invAnchorQ).invert();
+
+  _camRight.set(1, 0, 0).applyQuaternion(_camWorldQ).applyQuaternion(_invAnchorQ);
+  _camRight.y = 0;
+  if (_camRight.lengthSq() < 1e-4) _camRight.set(1, 0, 0);
+  _camRight.normalize();
+
+  _camFwd.set(0, 0, -1).applyQuaternion(_camWorldQ).applyQuaternion(_invAnchorQ);
+  _camFwd.y = 0;
+  if (_camFwd.lengthSq() < 0.04) {
+    _camFwd.set(0, 1, 0).applyQuaternion(_camWorldQ).applyQuaternion(_invAnchorQ);
+    _camFwd.y = 0;
+  }
+  if (_camFwd.lengthSq() < 1e-4) _camFwd.set(0, 0, -1);
+  _camFwd.normalize();
+
+  const distM = _camWorldPos.distanceTo(_anchorWorldPos);
+  const mmPerPx = clamp(distM * 1.15, 0.38, 1.35);
+
+  sel.px = clamp(Math.round((sel.px || 0) + (_camRight.x * dxPx - _camFwd.x * dyPx) * mmPerPx), -150, 150);
+  sel.pz = clamp(Math.round((sel.pz || 0) + (_camRight.z * dxPx - _camFwd.z * dyPx) * mmPerPx), -120, 120);
+}
+
+function trySelectObjectAtClientXY(clientX, clientY) {
+  if (!isHost() || !anchorGroup.visible || !STATE.objects.length) return false;
+  const activeCam = getActiveRenderCamera();
+  activeCam.updateMatrixWorld(true);
+  anchorGroup.updateMatrixWorld(true);
+
+  const rect = glCanvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return false;
+  _pickNdc.set(
+    ((clientX - rect.left) / rect.width) * 2 - 1,
+    -((clientY - rect.top) / rect.height) * 2 + 1
+  );
+  _pickRay.setFromCamera(_pickNdc, activeCam);
+
+  const pivots = [];
+  for (const o of STATE.objects) {
+    if (o.vis === false) continue;
+    const rt = objectRuntimes.get(o.id);
+    if (rt && rt.pivot && rt.root) pivots.push(rt.pivot);
+  }
+  if (!pivots.length) return false;
+
+  const hits = _pickRay.intersectObjects(pivots, true);
+  if (!hits.length) return false;
+
+  let node = hits[0].object;
+  let foundId = null;
+  while (node) {
+    if (node.userData && node.userData.sceneObjId) {
+      foundId = node.userData.sceneObjId;
+      break;
+    }
+    node = node.parent;
+  }
+  if (!foundId) return false;
+
+  const targetObj = STATE.objects.find((o) => o.id === foundId);
+  if (!targetObj) return false;
+
+  STATE.selectedId = foundId;
+  renderObjList();
+  syncSlidersFromSelected();
+  hooks.syncRoomState();
+  toast(`Selected: ${targetObj.name}`, 'ok');
+  return true;
+}
+
+/* =========================================================================
+   CAMERA, 3D VIEW, AR VIEW, IOS SPATIAL XR & ZERO-BUTTON VR MODE
+   ========================================================================= */
+let camStream = null;
+const vrState = { lastTapTs: 0, lastTapX: 0, lastTapY: 0, hintTimer: null };
+
+let iosSpatialActive = false;
+let imuListenerAttached = false;
+let imuHasFullQuat = false;
+const imuCamQuat = new THREE.Quaternion();
+const _zee = new THREE.Vector3(0, 0, 1);
+const _imuEuler = new THREE.Euler();
+const _imuQ0 = new THREE.Quaternion();
+const _imuQ1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+
+let hasGyroAnchor = false;
+let gyroHolding = false;
+const gyroAnchorWorldPos = new THREE.Vector3();
+const gyroAnchorWorldQuat = new THREE.Quaternion();
+const _invCurImuQ = new THREE.Quaternion();
+const _holdPos = new THREE.Vector3();
+const _holdQuat = new THREE.Quaternion();
+
+export const isIOSSpatialActive = () => iosSpatialActive;
+export const getIOSGyroHoldStatus = () => ({ active: iosSpatialActive, hasGyroAnchor, gyroHolding, imuHasFullQuat });
+
+export function resetIOSGyroHold() {
+  hasGyroAnchor = false;
+  gyroHolding = false;
+  STATE.arLocked = false;
+  STATE.hasSmoothPose = false;
+  resetPoseStabilizer();
+  updateVisibilityGate();
+  toast('Point camera at your ChArUco board to re-lock!', 'info');
+}
+
+export function recordIOSGyroAnchor(camSpacePos, camSpaceQuat) {
+  gyroHolding = false;
+  if (!imuHasFullQuat) return;
+  gyroAnchorWorldPos.copy(camSpacePos).applyQuaternion(imuCamQuat);
+  gyroAnchorWorldQuat.copy(imuCamQuat).multiply(camSpaceQuat).normalize();
+  hasGyroAnchor = true;
+}
+
+export function applyIOSGyroHold() {
+  if (!iosSpatialActive || !hasGyroAnchor || !imuHasFullQuat) {
+    gyroHolding = false;
+    return false;
+  }
+  _invCurImuQ.copy(imuCamQuat).invert();
+  _holdPos.copy(gyroAnchorWorldPos).applyQuaternion(_invCurImuQ);
+  _holdQuat.copy(_invCurImuQ).multiply(gyroAnchorWorldQuat).normalize();
+  STATE.smoothPos.lerp(_holdPos, 0.45);
+  STATE.smoothQuat.slerp(_holdQuat, 0.45);
+  STATE.hasSmoothPose = true;
+  gyroHolding = true;
+  return true;
+}
+
+export async function startIOSSpatialXR() {
+  if (STATE.imuSupported) {
+    try {
+      if (typeof DeviceOrientationEvent?.requestPermission === 'function') {
+        const perm = await DeviceOrientationEvent.requestPermission();
+        if (perm === 'granted') attachIMUListener(true);
+      } else {
+        attachIMUListener(true);
+      }
+    } catch (_) {}
+  }
+
+  const ok = await startARCam();
+  if (!ok) return false;
+
+  iosSpatialActive = true;
+  hasGyroAnchor = false;
+  gyroHolding = false;
+  updateModeButtons();
+  hooks.updateDepthUI?.();
+  hooks.sendParticipantHeartbeat();
+  toast(
+    isIOSDevice()
+      ? 'iOS Spatial XR Active — point at ChArUco board to lock with Gyro hold.'
+      : 'Spatial XR Active — point at ChArUco board to lock with Gyro hold.',
+    'ok'
+  );
+  return true;
+}
+
+export function stopIOSSpatialXR() {
+  if (!iosSpatialActive) return;
+  iosSpatialActive = false;
+  hasGyroAnchor = false;
+  gyroHolding = false;
+  updateModeButtons();
+  hooks.updateDepthUI?.();
+  hooks.sendParticipantHeartbeat();
+}
+
+export function applySimCameraPip(on) {
+  if (on && STATE.mode === 'sim') {
+    camVideo.style.position = 'fixed';
+    camVideo.style.top = '96px';
+    camVideo.style.right = '10px';
+    camVideo.style.left = 'auto';
+    camVideo.style.bottom = 'auto';
+    camVideo.style.width = '108px';
+    camVideo.style.height = '144px';
+    camVideo.style.borderRadius = '14px';
+    camVideo.style.border = '2px solid rgba(34, 211, 238, 0.72)';
+    camVideo.style.boxShadow = '0 10px 26px rgba(0, 0, 0, 0.55)';
+    camVideo.style.zIndex = '22';
+    camVideo.style.transform = STATE.facing === 'user' ? 'scaleX(-1)' : 'none';
+    camVideo.style.display = 'block';
+  } else {
+    camVideo.style.position = '';
+    camVideo.style.top = '';
+    camVideo.style.right = '';
+    camVideo.style.left = '';
+    camVideo.style.bottom = '';
+    camVideo.style.width = '';
+    camVideo.style.height = '';
+    camVideo.style.borderRadius = '';
+    camVideo.style.border = '';
+    camVideo.style.boxShadow = '';
+    camVideo.style.zIndex = '';
+    if (STATE.mode === 'sim') camVideo.style.display = 'none';
+  }
+}
+
+export function stopCameraStream() {
+  if (camStream) { camStream.getTracks().forEach((t) => t.stop()); camStream = null; }
+  camVideo.srcObject = null;
+  applySimCameraPip(false);
+  camVideo.style.display = 'none';
+}
+
+function isDirectAREditActive() {
+  if (!isHost() || STATE.arScreenOn || !anchorGroup.visible) return false;
+  if (STATE.mode === 'ar') return true;
+  if (STATE.mode === 'xr' && !STATE.xrPlacing) return true;
+  return false;
+}
+
+export function updateEditHintPill() {
+  if (arTouchBar) {
+    arTouchBar.style.display = isDirectAREditActive() ? 'inline-flex' : 'none';
+  }
+
+  if (STATE.mode !== 'sim' || !isHost()) {
+    editHintPill.style.display = 'none';
+    return;
+  }
+  if (STATE.gesturesOn) {
+    editHintPill.textContent = '3D Hand Edit: Pinch Rotate • 2-Hand / Peace Scale • Fist Move • Palm Release';
+    editHintPill.style.display = 'block';
+  } else if (STATE.simDragMode === 'edit') {
+    editHintPill.textContent = 'Edit Mode: Tap Select • 1-Finger 3D Rotate • 2-Finger Pinch Scale & Slide';
+    editHintPill.style.display = 'block';
+  } else {
+    editHintPill.style.display = 'none';
+  }
+}
+
+export function updateModeButtons() {
+  $('btn-mode-sim')?.classList.toggle('active', STATE.mode === 'sim');
+  $('btn-mode-ar')?.classList.toggle('active', STATE.mode === 'ar' && !iosSpatialActive);
+  $('btn-mode-vr')?.classList.toggle('active', STATE.mode === 'vr');
+  $('sim-drag-seg')?.classList.toggle('hidden', STATE.mode !== 'sim' || !isHost());
+  $('btn-sim-orbit')?.classList.toggle('active', STATE.simDragMode === 'orbit');
+  $('btn-sim-edit')?.classList.toggle('active', STATE.simDragMode === 'edit');
+  arShadowCatcher.visible = STATE.mode !== 'sim';
+  if ($('txt-engine')) {
+    if (STATE.mode === 'sim') $('txt-engine').textContent = '3D VIEW';
+    else if (STATE.mode === 'vr') $('txt-engine').textContent = 'VR MODE';
+    else if (STATE.mode === 'xr') $('txt-engine').textContent = 'ARCORE XR';
+    else if (iosSpatialActive) {
+      $('txt-engine').textContent = gyroHolding ? 'GYRO HOLD' : (STATE.arLocked ? 'SPATIAL LOCKED' : 'SPATIAL SCAN');
+    } else {
+      $('txt-engine').textContent = STATE.arLocked ? 'AR LOCKED' : 'AR SEARCH';
+    }
+  }
+  updateEditHintPill();
+}
+
+export function updateVisibilityGate() {
+  const ban = $('scan-banner');
+  if ($('badge-pose-lock')) $('badge-pose-lock').classList.toggle('hidden', !(STATE.mode === 'ar' && STATE.poseSoftLocked));
+  if (STATE.mode === 'sim') {
+    simBoardGroup.visible = true;
+    arShadowCatcher.visible = false;
+    anchorGroup.visible = true;
+    if (ban) ban.style.display = 'none';
+  } else {
+    simBoardGroup.visible = false;
+    arShadowCatcher.visible = true;
+    const locked = STATE.arLocked || (STATE.poseSoftLocked && STATE.hasSmoothPose) || (iosSpatialActive && gyroHolding);
+    anchorGroup.visible = locked;
+    if (ban) ban.style.display = (STATE.mode === 'ar' && !locked && !iosSpatialActive) ? 'block' : 'none';
+  }
+  alignmentGroup.visible = STATE.overlayOn && STATE.mode !== 'vr';
+  anchorDotsGroup.visible = STATE.overlayOn && STATE.mode !== 'vr' && anchorGroup.visible;
+  selectionRing.visible = STATE.overlayOn && STATE.mode !== 'vr' && isHost() && STATE.objects.length > 0;
+  updateEditHintPill();
+}
+
+export function drawCoverStereoEye(ctx, vid, dx, dy, dw, dh, mirror) {
+  const vw = vid.videoWidth, vh = vid.videoHeight;
+  if (!vw || !vh || !dw || !dh) return;
+  const vAsp = vw / vh, eAsp = dw / dh;
+  let sx = 0, sy = 0, sw = vw, sh = vh;
+  if (vAsp > eAsp) { sw = vh * eAsp; sx = (vw - sw) * 0.5; }
+  else { sh = vw / eAsp; sy = (vh - sh) * 0.5; }
+  ctx.save();
+  if (mirror) { ctx.translate(dx + dw, dy); ctx.scale(-1, 1); ctx.drawImage(vid, sx, sy, sw, sh, 0, 0, dw, dh); }
+  else { ctx.drawImage(vid, sx, sy, sw, sh, dx, dy, dw, dh); }
+  ctx.restore();
+}
+
+export async function ensureCameraRunning() {
+  if (camStream && camVideo.readyState >= 2) return true;
+  stopCameraStream();
+  try {
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: STATE.facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+    } catch (_) {
+      camStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: STATE.facing } },
+        audio: false
+      });
+    }
+    camVideo.setAttribute('playsinline', '');
+    camVideo.setAttribute('webkit-playsinline', '');
+    camVideo.muted = true;
+    camVideo.srcObject = camStream;
+    await camVideo.play();
+    return true;
+  } catch (err) {
+    toast('Camera unavailable: ' + err.message, 'err');
+    return false;
+  }
+}
+
+export async function startARCam() {
+  clearTimeout(vrState.hintTimer);
+  $('vr-exit-hint').style.display = 'none';
+  $('vr-divider').style.display = 'none';
+  $('top-hud').style.display = 'flex';
+  $('bottom-drawer').style.display = 'flex';
+  stereoVidCanvas.style.display = 'none';
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+  applySimCameraPip(false);
+
+  const ok = await ensureCameraRunning();
+  if (!ok) { switchToSim(); return false; }
+  STATE.mode = 'ar';
+  STATE.arLocked = false; STATE.hasSmoothPose = false; STATE.poseSoftLocked = false;
+  resetPoseStabilizer();
+  controls.enabled = false;
+  camera.position.set(0, 0, 0); camera.quaternion.identity();
+  updateCameraProjection();
+  camVideo.style.transform = STATE.facing === 'user' ? 'scaleX(-1)' : 'none';
+  camVideo.style.display = 'block';
+  updateVisibilityGate(); updateModeButtons(); hooks.updateGazeDotsUI(); hooks.sendParticipantHeartbeat();
+  hooks.updateDepthUI?.();
+  return true;
+}
+
+export async function startVRMode() {
+  if (!canUseVR()) { toast('VR Mode is available for Phone Viewers & Host', 'warn'); return; }
+  iosSpatialActive = false;
+  applySimCameraPip(false);
+  const ok = await ensureCameraRunning();
+  if (!ok) { switchToSim(); return; }
+
+  DepthOcclusion.setInfernoMode('off');
+
+  STATE.mode = 'vr';
+  resetPoseStabilizer();
+  controls.enabled = false;
+  camera.position.set(0, 0, 0); camera.quaternion.identity();
+  updateCameraProjection();
+
+  camVideo.style.display = 'none';
+  stereoVidCanvas.style.display = 'block';
+  $('top-hud').style.display = 'none';
+  $('bottom-drawer').style.display = 'none';
+  $('vr-divider').style.display = 'block';
+  ovCtx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
+
+  const hint = $('vr-exit-hint');
+  clearTimeout(vrState.hintTimer);
+  hint.style.display = 'block'; hint.style.opacity = '1';
+  vrState.hintTimer = setTimeout(() => {
+    hint.style.opacity = '0';
+    setTimeout(() => { if (STATE.mode === 'vr') hint.style.display = 'none'; }, 460);
+  }, 2200);
+
+  updateVisibilityGate(); updateModeButtons(); hooks.updateGazeDotsUI(); hooks.sendParticipantHeartbeat();
+  hooks.updateDepthUI?.();
+}
+
+export function exitVRModeToAR() {
+  if (STATE.mode !== 'vr') return;
+  clearTimeout(vrState.hintTimer);
+  $('vr-exit-hint').style.display = 'none';
+  $('vr-divider').style.display = 'none';
+  $('top-hud').style.display = 'flex';
+  $('bottom-drawer').style.display = 'flex';
+  stereoVidCanvas.style.display = 'none';
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+
+  STATE.mode = 'ar';
+  camVideo.style.transform = STATE.facing === 'user' ? 'scaleX(-1)' : 'none';
+  camVideo.style.display = 'block';
+  updateVisibilityGate(); updateModeButtons(); hooks.updateGazeDotsUI(); hooks.sendParticipantHeartbeat();
+  hooks.updateDepthUI?.();
+  toast('Exited VR Mode', 'ok');
+}
+
+export function switchToSim() {
+  clearTimeout(vrState.hintTimer);
+  $('vr-exit-hint').style.display = 'none';
+  $('vr-divider').style.display = 'none';
+  $('top-hud').style.display = 'flex';
+  $('bottom-drawer').style.display = 'flex';
+  stereoVidCanvas.style.display = 'none';
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+  ovCtx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
+
+  iosSpatialActive = false;
+  hasGyroAnchor = false;
+  gyroHolding = false;
+  resetPoseStabilizer();
+  DepthOcclusion.setInfernoMode('off');
+
+  STATE.mode = 'sim'; STATE.poseSoftLocked = false;
+  if (STATE.gesturesOn && isHost() && camStream) {
+    applySimCameraPip(true);
+  } else {
+    stopCameraStream();
+    STATE.lastHandLandmarks = [];
+  }
+
+  controls.enabled = (STATE.simDragMode === 'orbit' || !isHost());
+  camera.position.set(0, 0.32, 0.44); controls.target.set(0, 0.04, 0);
+  anchorGroup.position.set(0, 0, 0); anchorGroup.quaternion.identity();
+  updateCameraProjection(); updateVisibilityGate(); updateModeButtons(); hooks.updateGazeDotsUI(); hooks.sendParticipantHeartbeat();
+  hooks.updateDepthUI?.();
+}
+
+export function setSimOrbit() { STATE.simDragMode = 'orbit'; controls.enabled = true; updateModeButtons(); }
+export function setSimEdit() { if (!isHost()) return; STATE.simDragMode = 'edit'; controls.enabled = false; updateModeButtons(); }
+export async function flipCam() {
+  STATE.facing = STATE.facing === 'environment' ? 'user' : 'environment';
+  if (isARTrackingMode()) {
+    const keepIOS = iosSpatialActive;
+    stopCameraStream();
+    if (STATE.mode === 'vr') await startVRMode();
+    else {
+      await startARCam();
+      if (keepIOS) { iosSpatialActive = true; updateModeButtons(); hooks.updateDepthUI?.(); }
+    }
+  } else if (STATE.mode === 'sim' && STATE.gesturesOn) {
+    stopCameraStream();
+    if (await ensureCameraRunning()) applySimCameraPip(true);
+  }
+}
+export function toggleOverlay() {
+  STATE.overlayOn = !STATE.overlayOn;
+  const btn = $('btn-overlay');
+  if (btn) {
+    setBtnLbl(btn, `Overlay: ${STATE.overlayOn ? 'ON' : 'OFF'}`);
+    btn.classList.toggle('active', STATE.overlayOn);
+  }
+  updateVisibilityGate();
+  if (!STATE.overlayOn) ovCtx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
+}
+
+window.addEventListener('pointerdown', (e) => {
+  if (STATE.mode !== 'vr') return;
+  const now = performance.now();
+  const dt = now - vrState.lastTapTs;
+  const dist = Math.hypot(e.clientX - vrState.lastTapX, e.clientY - vrState.lastTapY);
+  if (dt > 40 && dt < 360 && dist < 75) { vrState.lastTapTs = 0; exitVRModeToAR(); }
+  else { vrState.lastTapTs = now; vrState.lastTapX = e.clientX; vrState.lastTapY = e.clientY; }
+}, { passive: true });
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && STATE.mode === 'vr') exitVRModeToAR(); });
+
+/* =========================================================================
+   UNIFIED MULTI-TOUCH EDITOR (3D VIEW + AR VIEW + IOS SPATIAL XR + ARCORE XR)
+   ========================================================================= */
+const activePointers = new Map();
+let tapStart = null;
+let gestureUndoSaved = false;
+let pinchStartDist = 0;
+let pinchStartScale = 1;
+let lastTwoAngle = 0;
+let lastTwoMid = { x: 0, y: 0 };
+
+function getTwoPointerMetrics() {
+  const pts = Array.from(activePointers.values());
+  const a = pts[0], b = pts[1];
+  return {
+    dist: Math.max(10, Math.hypot(b.x - a.x, b.y - a.y)),
+    ang: Math.atan2(b.y - a.y, b.x - a.x),
+    mx: (a.x + b.x) * 0.5,
+    my: (a.y + b.y) * 0.5
+  };
+}
+
+function isSimEditActive() {
+  return STATE.mode === 'sim' && STATE.simDragMode === 'edit' && isHost() && !STATE.arScreenOn;
+}
+
+function ensureGestureUndoSaved() {
+  if (!gestureUndoSaved) {
+    pushUndoSnapshot();
+    gestureUndoSaved = true;
+  }
+}
+
+glCanvas.addEventListener('pointerdown', (e) => {
+  if (!isHost() || STATE.mode === 'vr' || STATE.arScreenOn) return;
+
+  if (activePointers.size === 0) {
+    tapStart = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: false };
+    gestureUndoSaved = false;
+  } else {
+    tapStart = null;
+  }
+
+  const simEdit = isSimEditActive();
+  const arEdit = isDirectAREditActive();
+  if (!simEdit && !arEdit) return;
+
+  try { glCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  const sel = getSelectedObj();
+  if (activePointers.size === 2 && sel) {
+    const m = getTwoPointerMetrics();
+    pinchStartDist = m.dist;
+    pinchStartScale = sel.sc || 1.0;
+    lastTwoAngle = m.ang;
+    lastTwoMid = { x: m.mx, y: m.my };
+  }
+});
+
+glCanvas.addEventListener('pointermove', (e) => {
+  if (tapStart && tapStart.id === e.pointerId) {
+    if (Math.hypot(e.clientX - tapStart.x, e.clientY - tapStart.y) > 9) {
+      tapStart.moved = true;
+    }
+  }
+
+  if (!activePointers.has(e.pointerId)) return;
+  const simEdit = isSimEditActive();
+  const arEdit = isDirectAREditActive();
+  if (!simEdit && !arEdit) {
+    activePointers.clear();
+    return;
+  }
+
+  const prev = activePointers.get(e.pointerId);
+  const dx = e.clientX - prev.x;
+  const dy = e.clientY - prev.y;
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (activePointers.size === 1 && tapStart && !tapStart.moved) return;
+
+  const sel = getSelectedObj();
+  if (!sel) return;
+
+  if (activePointers.size === 1) {
+    ensureGestureUndoSaved();
+    if (simEdit) {
+      if (e.shiftKey || e.buttons === 2) {
+        moveObjectCameraRelativeXZ(sel, dx, dy);
+      } else {
+        rotateObjectCameraRelative(sel, dx * 0.011, dy * 0.011, 0);
+      }
+    } else if (arEdit) {
+      if (arTouchMode === 'move' || e.shiftKey || e.buttons === 2) {
+        moveObjectCameraRelativeXZ(sel, dx, dy);
+      } else {
+        bakeAutoSpinIfNeeded(sel);
+        sel.ry = wrapDeg((sel.ry || 0) + dx * 0.75);
+      }
+    }
+    syncSlidersFromSelected();
+    hooks.syncRoomState();
+  } else if (activePointers.size >= 2) {
+    ensureGestureUndoSaved();
+    const m = getTwoPointerMetrics();
+    if (pinchStartDist > 0) {
+      sel.sc = clamp(+(pinchStartScale * (m.dist / pinchStartDist)).toFixed(2), 0.3, 2.5);
+    }
+    let dAng = m.ang - lastTwoAngle;
+    if (dAng > Math.PI) dAng -= Math.PI * 2;
+    if (dAng < -Math.PI) dAng += Math.PI * 2;
+    lastTwoAngle = m.ang;
+    if (Math.abs(dAng) > 0.004 && Math.abs(dAng) < 0.6) {
+      if (simEdit) {
+        rotateObjectCameraRelative(sel, 0, 0, -dAng);
+      } else {
+        bakeAutoSpinIfNeeded(sel);
+        sel.ry = wrapDeg((sel.ry || 0) - THREE.MathUtils.radToDeg(dAng));
+      }
+    }
+    const mdx = m.mx - lastTwoMid.x;
+    const mdy = m.my - lastTwoMid.y;
+    lastTwoMid = { x: m.mx, y: m.my };
+    if (Math.hypot(mdx, mdy) > 0.5) {
+      moveObjectCameraRelativeXZ(sel, mdx, mdy);
+    }
+    syncSlidersFromSelected();
+    hooks.syncRoomState();
+  }
+});
+
+function releaseEditPointer(e) {
+  if (tapStart && tapStart.id === e.pointerId) {
+    const isQuickTap = !tapStart.moved && (performance.now() - tapStart.t < 320);
+    const tx = e.clientX, ty = e.clientY;
+    tapStart = null;
+    if (isQuickTap && !(STATE.mode === 'xr' && STATE.xrPlacing)) {
+      trySelectObjectAtClientXY(tx, ty);
+    }
+  }
+
+  if (!activePointers.has(e.pointerId)) return;
+  activePointers.delete(e.pointerId);
+  try { glCanvas.releasePointerCapture(e.pointerId); } catch (_) {}
+  if (activePointers.size < 2) pinchStartDist = 0;
+  if (activePointers.size === 0) gestureUndoSaved = false;
+}
+glCanvas.addEventListener('pointerup', releaseEditPointer);
+glCanvas.addEventListener('pointercancel', releaseEditPointer);
+
+glCanvas.addEventListener('wheel', (e) => {
+  if ((isSimEditActive() || isDirectAREditActive()) && isHost()) {
+    e.preventDefault();
+    const sel = getSelectedObj(); if (!sel) return;
+    sel.sc = clamp(+(sel.sc - e.deltaY * 0.001).toFixed(2), 0.3, 2.5);
+    syncSlidersFromSelected(); hooks.syncRoomState();
+  }
+}, { passive: false });
+
+export function updateCameraProjection() {
+  const sw = window.innerWidth, sh = window.innerHeight;
+  camera.aspect = sw / sh;
+  if (isARTrackingMode() && STATE.lastTrackerRes.w > 0 && STATE.lastTrackerRes.h > 0) {
+    const vw = STATE.lastTrackerRes.w, vh = STATE.lastTrackerRes.h;
+    const fVid = (vh * 0.5) / Math.tan((STATE.fovDeg * Math.PI) / 360);
+    const fScr = fVid * Math.max(sw / vw, sh / vh);
+    camera.fov = (2 * Math.atan((sh * 0.5) / fScr) * 180) / Math.PI;
+  } else {
+    camera.fov = STATE.fovDeg;
+  }
+  camera.updateProjectionMatrix();
+}
+
+export function onResize() {
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  ovCanvas.width = window.innerWidth; ovCanvas.height = window.innerHeight;
+  updateCameraProjection();
+}
+window.addEventListener('resize', onResize);
+
+/* =========================================================================
+   LAYERS 2, 3 & 4: 1€ ADAPTIVE VELOCITY FILTER + DEADZONE + CONFIDENCE
+   ========================================================================= */
+function oneEuroAlpha(cutoffHz, dtSec) {
+  const tau = 1.0 / (2.0 * Math.PI * Math.max(0.05, cutoffHz));
+  return 1.0 / (1.0 + tau / Math.max(0.004, dtSec));
+}
+
+class OneEuroScalar {
+  constructor(minCutoff, beta, dCutoff = 1.5) {
+    this.minCutoff = minCutoff;
+    this.beta = beta;
+    this.dCutoff = dCutoff;
+    this.x = 0;
+    this.dx = 0;
+    this.ready = false;
+  }
+  reset(val = 0) {
+    this.x = val;
+    this.dx = 0;
+    this.ready = true;
+  }
+  clear() {
+    this.ready = false;
+    this.dx = 0;
+  }
+  filter(val, dtSec, confWeight = 1.0) {
+    if (!this.ready) {
+      this.reset(val);
+      return val;
+    }
+    const rawDx = (val - this.x) / dtSec;
+    const aD = oneEuroAlpha(this.dCutoff, dtSec);
+    this.dx += (rawDx - this.dx) * aD;
+
+    const cutoff = this.minCutoff + this.beta * Math.abs(this.dx);
+    const a = clamp(oneEuroAlpha(cutoff, dtSec) * confWeight, 0.02, 0.85);
+    this.x += (val - this.x) * a;
+    return this.x;
+  }
+}
+
+const poseStabilizer = {
+  // Anisotropic tuning: tighter stillness on depth Z (3x noisier in planar PnP) than X/Y
+  fx: new OneEuroScalar(0.80, 9.5, 1.5),
+  fy: new OneEuroScalar(0.80, 9.5, 1.5),
+  fz: new OneEuroScalar(0.42, 6.2, 1.2),
+  qFiltered: new THREE.Quaternion(),
+  qVel: 0,
+  qReady: false,
+  lastTs: 0,
+  lastBoardTs: 0,
+  tmpFilteredPos: new THREE.Vector3(),
+  tmpUp: new THREE.Vector3(),
+  tmpToCam: new THREE.Vector3(),
+  tmpAlign: new THREE.Quaternion(),
+  tmpIdQ: new THREE.Quaternion(),
+  flipX180: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI)
+};
+
+export function resetPoseStabilizer() {
+  poseStabilizer.fx.clear();
+  poseStabilizer.fy.clear();
+  poseStabilizer.fz.clear();
+  poseStabilizer.qReady = false;
+  poseStabilizer.qVel = 0;
+  poseStabilizer.lastTs = 0;
+}
+
+/* =========================================================================
+   IMU GRAVITY LOCK, 3-DOF GYRO QUATERNION & 360° SCANNER
+   ========================================================================= */
+function handleOrientation(e) {
+  if (e.beta === null || e.gamma === null) return;
+  const b = (e.beta * Math.PI) / 180, g = (e.gamma * Math.PI) / 180;
+  let gx = -Math.sin(g) * Math.cos(b), gy = Math.sin(b), gz = Math.cos(g) * Math.cos(b);
+  const ang = window.screen?.orientation?.angle || window.orientation || 0;
+  if (ang === 90) [gx, gy] = [-gy, gx];
+  else if (ang === -90 || ang === 270) [gx, gy] = [gy, -gx];
+  else if (ang === 180) { gx = -gx; gy = -gy; }
+  STATE.imuUpCam.set(gx, gy, -gz).normalize();
+  STATE.imuHasReading = true;
+
+  if (e.alpha !== null) {
+    const a = (e.alpha * Math.PI) / 180;
+    const orient = (ang * Math.PI) / 180;
+    _imuEuler.set(b, a, -g, 'YXZ');
+    imuCamQuat.setFromEuler(_imuEuler);
+    imuCamQuat.multiply(_imuQ1);
+    imuCamQuat.multiply(_imuQ0.setFromAxisAngle(_zee, -orient));
+    imuHasFullQuat = true;
+  }
+}
+
+function attachIMUListener(enableGravityFlag = false) {
+  if (!imuListenerAttached) {
+    window.addEventListener('deviceorientation', handleOrientation, { passive: true });
+    imuListenerAttached = true;
+  }
+  if (enableGravityFlag) {
+    STATE.gravityOn = true;
+    const btn = $('btn-gravity');
+    if (btn) { setBtnLbl(btn, 'Gravity: ON'); btn.classList.add('active'); }
+    if ($('btn-panel-gravity')) $('btn-panel-gravity').textContent = 'Gravity Lock: ON';
+  }
+}
+
+export async function toggleGravity() {
+  if (STATE.gravityOn) {
+    if (!iosSpatialActive && imuListenerAttached) {
+      window.removeEventListener('deviceorientation', handleOrientation);
+      imuListenerAttached = false;
+      imuHasFullQuat = false;
+    }
+    STATE.gravityOn = false; STATE.imuHasReading = false;
+  } else {
+    if (!STATE.imuSupported) { toast('IMU sensor not available on this device', 'warn'); return; }
+    try {
+      if (typeof DeviceOrientationEvent?.requestPermission === 'function') {
+        if ((await DeviceOrientationEvent.requestPermission()) !== 'granted') return;
+      }
+      attachIMUListener(true);
+      toast('IMU Gravity Z-Axis Lock ON', 'ok');
+    } catch (_) { toast('Could not enable Gravity Lock', 'warn'); }
+  }
+  const btn = $('btn-gravity');
+  if (btn) {
+    setBtnLbl(btn, `Gravity: ${STATE.gravityOn ? 'ON' : 'OFF'}`);
+    btn.classList.toggle('active', STATE.gravityOn);
+  }
+  if ($('btn-panel-gravity')) $('btn-panel-gravity').textContent = `Gravity Lock: ${STATE.gravityOn ? 'ON' : 'OFF'}`;
+}
+
+export function applyPoseFusion(rawPos, rawQuat) {
+  const now = performance.now();
+  const q = rawQuat.clone();
+
+  // Keep board normal consistently facing the camera
+  const up = poseStabilizer.tmpUp.set(0, 1, 0).applyQuaternion(q).normalize();
+  const toCam = poseStabilizer.tmpToCam.copy(rawPos).negate().normalize();
+  if (up.dot(toCam) < -0.05) {
+    q.multiply(poseStabilizer.flipX180);
+    up.set(0, 1, 0).applyQuaternion(q).normalize();
+  }
+
+  // Optional IMU Gravity Z-Axis stabilization
+  if (STATE.gravityOn && STATE.imuHasReading && up.dot(STATE.imuUpCam) > 0.25) {
+    poseStabilizer.tmpAlign.setFromUnitVectors(up, STATE.imuUpCam);
+    q.premultiply(poseStabilizer.tmpIdQ.identity().slerp(poseStabilizer.tmpAlign, 0.32)).normalize();
+  }
+
+  // Force clean reset if board dimensions changed
+  const boardChanged = poseStabilizer.lastBoardTs !== (STATE.boardConfig.updatedAt || 0);
+  if (boardChanged) {
+    resetPoseStabilizer();
+    poseStabilizer.lastBoardTs = STATE.boardConfig.updatedAt || 0;
+  }
+
+  const gapMs = poseStabilizer.lastTs > 0 ? (now - poseStabilizer.lastTs) : 9999;
+  const canSmoothResume = !boardChanged && poseStabilizer.qReady && gapMs < 950 && STATE.smoothPos.distanceTo(rawPos) < 0.28;
+
+  if (!STATE.hasSmoothPose && !canSmoothResume) {
+    poseStabilizer.fx.reset(rawPos.x);
+    poseStabilizer.fy.reset(rawPos.y);
+    poseStabilizer.fz.reset(rawPos.z);
+    poseStabilizer.qFiltered.copy(q);
+    poseStabilizer.qVel = 0;
+    poseStabilizer.qReady = true;
+    poseStabilizer.lastTs = now;
+    STATE.smoothPos.copy(rawPos);
+    STATE.smoothQuat.copy(q);
+    STATE.hasSmoothPose = true;
+    return;
+  }
+
+  const dtSec = clamp(gapMs / 1000, 0.008, 0.12);
+  poseStabilizer.lastTs = now;
+
+  // LAYER 4: Marker-Confidence Weighting & Single-Frame Spike Guard
+  const mCnt = Math.max(1, STATE.markerCount || 1);
+  let conf = mCnt >= 6 ? 1.0 : mCnt >= 3 ? 0.86 : mCnt === 2 ? 0.62 : 0.36;
+
+  const jumpM = STATE.smoothPos.distanceTo(rawPos);
+  const dotQ = clamp(Math.abs(STATE.smoothQuat.dot(q)), 0, 1);
+  const jumpDeg = THREE.MathUtils.radToDeg(2 * Math.acos(dotQ));
+
+  if (mCnt <= 2 && (jumpM > 0.12 || jumpDeg > 18)) {
+    conf *= 0.24; // Suppress weak 1-2 marker flicker spikes
+  } else if (jumpM > 0.22) {
+    conf *= 0.45;
+  }
+
+  // LAYER 2: 1€ Adaptive Velocity Filter (Anisotropic Position + Quaternion)
+  const fx = poseStabilizer.fx.filter(rawPos.x, dtSec, conf);
+  const fy = poseStabilizer.fy.filter(rawPos.y, dtSec, conf);
+  const fz = poseStabilizer.fz.filter(rawPos.z, dtSec, conf);
+  poseStabilizer.tmpFilteredPos.set(fx, fy, fz);
+
+  const qDot = clamp(Math.abs(poseStabilizer.qFiltered.dot(q)), 0, 1);
+  const angRad = 2 * Math.acos(qDot);
+  const rawOmega = angRad / dtSec;
+  const aVel = oneEuroAlpha(1.4, dtSec);
+  poseStabilizer.qVel += (rawOmega - poseStabilizer.qVel) * aVel;
+  const rotCutoff = 0.50 + 4.2 * poseStabilizer.qVel;
+  const aRot = clamp(oneEuroAlpha(rotCutoff, dtSec) * conf, 0.025, 0.80);
+  poseStabilizer.qFiltered.slerp(q, aRot).normalize();
+
+  // LAYER 3: Soft Micro-Deadzone ("Physical Weight" Sit-Lock on Table)
+  const posDelta = STATE.smoothPos.distanceTo(poseStabilizer.tmpFilteredPos);
+  let posBlend = 1.0;
+  if (posDelta < 0.0012) {
+    const r = posDelta / 0.0012;
+    posBlend = 0.04 + 0.14 * r * r;
+  } else if (posDelta < 0.0036) {
+    const r = (posDelta - 0.0012) / 0.0024;
+    posBlend = 0.18 + 0.82 * r;
+  }
+
+  const sDot = clamp(Math.abs(STATE.smoothQuat.dot(poseStabilizer.qFiltered)), 0, 1);
+  const rotDeltaDeg = THREE.MathUtils.radToDeg(2 * Math.acos(sDot));
+  let rotBlend = 1.0;
+  if (rotDeltaDeg < 0.45) {
+    const r = rotDeltaDeg / 0.45;
+    rotBlend = 0.04 + 0.14 * r * r;
+  } else if (rotDeltaDeg < 1.35) {
+    const r = (rotDeltaDeg - 0.45) / 0.90;
+    rotBlend = 0.18 + 0.82 * r;
+  }
+
+  STATE.smoothPos.lerp(poseStabilizer.tmpFilteredPos, posBlend);
+  STATE.smoothQuat.slerp(poseStabilizer.qFiltered, rotBlend).normalize();
+  STATE.hasSmoothPose = true;
+}
+
+export function rebuildAnchorDots() {
+  while (anchorDotsGroup.children.length) dispose3D(anchorDotsGroup.children.pop());
+  if (!STATE.scanMap.anchors.length) return;
+  const g = new THREE.SphereGeometry(0.0034, 8, 8);
+  const m = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.85 });
+  STATE.scanMap.anchors.forEach((a) => {
+    const sp = new THREE.Mesh(g, m); sp.position.set(a.x * 0.001, a.y * 0.001, a.z * 0.001);
+    anchorDotsGroup.add(sp);
+  });
+}
+
+export function renderRadarSVG() {
+  const svg = $('scan-radar'); if (!svg) return;
+  const cx = 90, cy = 90, rO = 78, rI = 36;
+  let html = '';
+  for (let i = 0; i < 8; i++) {
+    const a0 = ((i * 45 - 88) * Math.PI) / 180, a1 = (((i + 1) * 45 - 92) * Math.PI) / 180;
+    const x1 = cx + rO * Math.cos(a0), y1 = cy + rO * Math.sin(a0), x2 = cx + rO * Math.cos(a1), y2 = cy + rO * Math.sin(a1);
+    const x3 = cx + rI * Math.cos(a1), y3 = cy + rI * Math.sin(a1), x4 = cx + rI * Math.cos(a0), y4 = cy + rI * Math.sin(a0);
+    const cap = STATE.scanMap.sectors[i], cur = i === STATE.currentSectorIdx;
+    const fill = cap ? (cur ? 'rgba(52,211,153,0.75)' : 'rgba(34,211,238,0.5)') : (cur ? 'rgba(251,191,36,0.35)' : 'rgba(30,41,59,0.8)');
+    html += `<path d="M${x1},${y1} A${rO},${rO} 0 0,1 ${x2},${y2} L${x3},${y3} A${rI},${rI} 0 0,0 ${x4},${y4} Z" fill="${fill}" stroke="${cur ? '#fbbf24' : 'rgba(148,163,184,0.25)'}" stroke-width="${cur ? 2 : 1}"/>`;
+  }
+  const nr = ((STATE.currentAzimuthDeg - 90) * Math.PI) / 180;
+  html += `<circle cx="${cx}" cy="${cy}" r="${rI - 4}" fill="#0f172a"/>`;
+  html += `<line x1="${cx + rI * Math.cos(nr)}" y1="${cy + rI * Math.sin(nr)}" x2="${cx + (rO + 4) * Math.cos(nr)}" y2="${cy + (rO + 4) * Math.sin(nr)}" stroke="#f43f5e" stroke-width="2.5"/>`;
+  svg.innerHTML = html;
+  if ($('scan-sec-cnt')) $('scan-sec-cnt').textContent = `${STATE.scanMap.sectors.filter(Boolean).length}/8`;
+  if ($('scan-anc-cnt')) $('scan-anc-cnt').textContent = `${STATE.scanMap.anchors.length}`;
+}
+
+export function captureScanSector() {
+  const idx = STATE.currentSectorIdx;
+  if (!isHost() || STATE.scanMap.sectors[idx]) return;
+  const base = ((idx * 45 + 22.5) * Math.PI) / 180;
+  const pts = [];
+  for (let i = 0; i < 18; i++) {
+    const ang = base + ((i / 18) - 0.5) * 0.72, rad = 125 + ((i * 23) % 70);
+    pts.push({ x: Math.round(Math.sin(ang) * rad), y: Math.round(8 + ((i * 17) % 52)), z: Math.round(Math.cos(ang) * rad), s: idx });
+  }
+  STATE.scanMap.sectors[idx] = true;
+  STATE.scanMap.anchors = STATE.scanMap.anchors.concat(pts).slice(0, 160);
+  STATE.scanMap.updatedAt = Date.now();
+  rebuildAnchorDots(); renderRadarSVG();
+  if (STATE.scanMap.sectors.filter(Boolean).length === 8) {
+    STATE.scanActive = false;
+    if ($('btn-scan-toggle')) $('btn-scan-toggle').textContent = 'Rescan 360°';
+    toast('360° Scan Complete (8/8)!', 'ok');
+    hooks.syncRoomState();
+  }
+}
+
+hooks.rebuildBoardVisuals = rebuildBoardVisuals;
+hooks.updateVisibilityGate = updateVisibilityGate;
+hooks.updateModeButtons = updateModeButtons;
