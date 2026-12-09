@@ -164,7 +164,7 @@ export function printExactBoard() {
 }
 
 /* =========================================================================
-   PURE-JS 6-DOF CHARUCO TRACKER (SUB-PIXEL EDGES + ROI + ADAPTIVE RES)
+   PURE-JS 6-DOF CHARUCO TRACKER (WEB WORKER OFFLOAD + SYNC FALLBACK)
    ========================================================================= */
 function solveLin(A, b) {
   const n = b.length, M = A.map((r, i) => [...r, b[i]]);
@@ -250,7 +250,6 @@ function markerReprojErr(Hom, m) {
   return maxErr;
 }
 
-// Intersect two infinite 2D lines (p1->p2) and (p3->p4)
 function intersectLines2D(p1, p2, p3, p4) {
   const x1 = p1[0], y1 = p1[1], x2 = p2[0], y2 = p2[1];
   const x3 = p3[0], y3 = p3[1], x4 = p4[0], y4 = p4[1];
@@ -272,13 +271,132 @@ class CharucoTracker {
     this._prof = new Float32Array(11);
     this._grad = new Float32Array(9);
     this._cells = new Float32Array(36);
+
     // Adaptive tracking resolution state
     this.maxW = 960;
     this.maxH = 640;
     this.slowFrames = 0;
     this.fastFrames = 0;
+
+    // Background Web Worker bridge state
+    this.worker = null;
+    this.workerDisabled = false;
+    this.workerInFlight = false;
+    this.frameSeq = 0;
+    this.latestResult = null;
+    this.hasNewResult = false;
+    this._posePos = new THREE.Vector3();
+    this._poseQuat = new THREE.Quaternion();
   }
-  resetROI() { this.roi = null; this.roiFrames = 0; }
+
+  ensureWorker() {
+    if (this.worker || this.workerDisabled || typeof Worker === 'undefined') return Boolean(this.worker);
+    try {
+      const w = new Worker(new URL('./charuco_worker.js', import.meta.url), { type: 'module' });
+      w.onmessage = (e) => {
+        const msg = e.data;
+        if (!msg || msg.type !== 'result') return;
+        this.workerInFlight = false;
+        this._tuneResolution(msg.ms || 0);
+
+        let pose = null;
+        if (msg.pose) {
+          this._posePos.set(msg.pose.px, msg.pose.py, msg.pose.pz);
+          this._poseQuat.set(msg.pose.qx, msg.pose.qy, msg.pose.qz, msg.pose.qw);
+          pose = { position: this._posePos, quaternion: this._poseQuat };
+        }
+        this.latestResult = {
+          detected: msg.detected || [],
+          pose,
+          w: msg.w || 0,
+          h: msg.h || 0,
+          usedRoi: Boolean(msg.usedRoi),
+          roi: msg.roi || null
+        };
+        this.hasNewResult = true;
+      };
+      w.onerror = () => {
+        this.workerDisabled = true;
+        this.workerInFlight = false;
+        try { w.terminate(); } catch (_) {}
+        this.worker = null;
+      };
+      this.worker = w;
+      this.syncWorkerConfig(STATE.boardConfig);
+      return true;
+    } catch (_) {
+      this.workerDisabled = true;
+      return false;
+    }
+  }
+
+  syncWorkerConfig(cfg) {
+    if (this.worker && cfg) {
+      this.worker.postMessage({ type: 'config', boardConfig: cfg });
+    }
+  }
+
+  _tuneResolution(dtMs) {
+    if (dtMs > 24 || STATE.liveFps < 26) {
+      this.slowFrames++;
+      this.fastFrames = 0;
+      if (this.slowFrames >= 8 && this.maxW > 640) {
+        this.maxW = 640;
+        this.maxH = 480;
+        this.slowFrames = 0;
+      }
+    } else if (dtMs < 14 && STATE.liveFps >= 40) {
+      this.fastFrames++;
+      this.slowFrames = 0;
+      if (this.fastFrames >= 30 && this.maxW < 960) {
+        this.maxW = 960;
+        this.maxH = 640;
+        this.fastFrames = 0;
+      }
+    } else {
+      this.slowFrames = Math.max(0, this.slowFrames - 1);
+    }
+  }
+
+  dispatchFrame(video, fovDeg) {
+    if (!video || video.readyState < 2 || !video.videoWidth) return;
+    if (this.ensureWorker()) {
+      if (this.workerInFlight) return;
+      const sc = Math.min(1, this.maxW / video.videoWidth, this.maxH / video.videoHeight);
+      const W = Math.max(240, Math.round(video.videoWidth * sc));
+      const H = Math.max(180, Math.round(video.videoHeight * sc));
+      if (this.cv.width !== W || this.cv.height !== H) {
+        this.cv.width = W;
+        this.cv.height = H;
+      }
+      this.ctx.drawImage(video, 0, 0, W, H);
+      const imgData = this.ctx.getImageData(0, 0, W, H);
+      this.workerInFlight = true;
+      this.frameSeq++;
+      this.worker.postMessage(
+        { type: 'frame', id: this.frameSeq, w: W, h: H, fovDeg, buffer: imgData.data.buffer },
+        [imgData.data.buffer]
+      );
+      return;
+    }
+
+    // Automatic main-thread fallback if Web Worker is unavailable
+    this.latestResult = this.processFrame(video, fovDeg);
+    this.hasNewResult = true;
+  }
+
+  consumeResult() {
+    if (!this.hasNewResult) return null;
+    this.hasNewResult = false;
+    return this.latestResult;
+  }
+
+  resetROI() {
+    this.roi = null;
+    this.roiFrames = 0;
+    if (this.worker) this.worker.postMessage({ type: 'reset_roi' });
+  }
+
   ensure(w, h) {
     if (this.w === w && this.h === h) return;
     this.w = w; this.h = h; this.cv.width = w; this.cv.height = h;
@@ -290,7 +408,6 @@ class CharucoTracker {
     this.roi = null;
     this.roiFrames = 0;
   }
-  // Bilinear grayscale lookup for smooth sub-pixel edge profiles
   sampleGrayBilinear(x, y, W, H) {
     if (x < 0 || y < 0 || x >= W - 1 || y >= H - 1) return -1;
     const x0 = x | 0, y0 = y | 0;
@@ -301,12 +418,11 @@ class CharucoTracker {
     const bot = g[row1] + (g[row1 + 1] - g[row1]) * fx;
     return top + (bot - top) * fy;
   }
-  // LAYER 1: Sub-Pixel Edge-Line Corner Refinement (cuts raw pixel noise by ~65-75%)
   refineQuadSubpixel(quad, W, H) {
     const prof = this._prof;
     const grad = this._grad;
     const lines = new Array(4);
-    const step = 0.5; // 11 samples from -2.5px to +2.5px across each marker edge
+    const step = 0.5;
 
     for (let e = 0; e < 4; e++) {
       const A = quad[e];
@@ -320,7 +436,6 @@ class CharucoTracker {
       const nx = -dy / L, ny = dx / L;
       const us = [], ss = [];
 
-      // Sample 7 evenly spaced normals along the clean middle 64% of the edge
       for (let k = 0; k < 7; k++) {
         const u = 0.18 + (k / 6) * 0.64;
         const bx = A[0] + dx * u;
@@ -343,7 +458,6 @@ class CharucoTracker {
         }
         if (bestIdx < 0 || bestG < 22) continue;
 
-        // 3-point parabolic sub-pixel peak interpolation
         let subShift = 0;
         if (bestIdx > 0 && bestIdx < 8) {
           const gL = grad[bestIdx - 1], gC = grad[bestIdx], gR = grad[bestIdx + 1];
@@ -364,7 +478,6 @@ class CharucoTracker {
         continue;
       }
 
-      // 1-step median outlier rejection along the edge
       const sortedS = [...ss].sort((a, b) => a - b);
       const medS = sortedS[sortedS.length >> 1];
       let sumU = 0, sumS = 0, sumUU = 0, sumUS = 0, nIn = 0;
@@ -395,7 +508,6 @@ class CharucoTracker {
       ];
     }
 
-    // Intersect adjacent refined edge lines to obtain crisp sub-pixel corners
     const out = new Array(4);
     for (let i = 0; i < 4; i++) {
       const prevL = lines[(i + 3) % 4];
@@ -466,7 +578,6 @@ class CharucoTracker {
     this.ensure(W, H);
     this.ctx.drawImage(video, 0, 0, W, H);
 
-    // Periodic Full-Frame ROI Refresh every 15 frames so large A3/Table boards always scan every visible inch
     let detected = [], usedRoi = false;
     const doFullRefresh = !this.roi || this.roiFrames >= 15;
     if (!doFullRefresh) {
@@ -501,28 +612,7 @@ class CharucoTracker {
       this.roiFrames = 0;
     }
     const pose = detected.length ? this.estimatePose(detected, W, H, fovDeg) : null;
-
-    // Adaptive resolution governor: step down to 640x480 under load, recover when smooth
-    const dtMs = performance.now() - t0;
-    if (dtMs > 24 || STATE.liveFps < 26) {
-      this.slowFrames++;
-      this.fastFrames = 0;
-      if (this.slowFrames >= 8 && this.maxW > 640) {
-        this.maxW = 640;
-        this.maxH = 480;
-        this.slowFrames = 0;
-      }
-    } else if (dtMs < 14 && STATE.liveFps >= 40) {
-      this.fastFrames++;
-      this.slowFrames = 0;
-      if (this.fastFrames >= 30 && this.maxW < 960) {
-        this.maxW = 960;
-        this.maxH = 640;
-        this.fastFrames = 0;
-      }
-    } else {
-      this.slowFrames = Math.max(0, this.slowFrames - 1);
-    }
+    this._tuneResolution(performance.now() - t0);
 
     return { detected, pose, w: W, h: H, usedRoi, roi: this.roi };
   }
@@ -732,6 +822,7 @@ export function applyBoardConfig(rawCfg, { broadcast = true } = {}) {
   if ($('inp-bh')) $('inp-bh').value = (layout.sheetH_mm / 10).toFixed(1);
 
   if ($('fullscreen-board-modal')?.style.display === 'flex') refreshFullscreenSVG();
+  tracker.syncWorkerConfig(STATE.boardConfig);
   tracker.resetROI();
   hooks.rebuildBoardVisuals();
   if (broadcast) hooks.syncRoomState();
