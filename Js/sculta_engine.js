@@ -2,15 +2,18 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clamp, toast } from './state.js';
 
-// Option B: Self-hosted WASM in Js/wasm/ with pinned CDN fallback
+// Self-hosted WASM in Js/wasm/ with pinned CDN fallback
 const LOCAL_WASM_URL = new URL('./wasm/sculta.wasm', import.meta.url).href;
 const LOCAL_GLUE_URL = new URL('./wasm/sculta_edge.js', import.meta.url).href;
-const PINNED_CDN_GLUE = 'https://cdn.jsdelivr.net/npm/sculta-3d@0.4.6/dist/edge.js';
-const PINNED_CDN_WASM = 'https://cdn.jsdelivr.net/npm/sculta-3d@0.4.6/dist/sculta.wasm';
+const PINNED_CDN_GLUES = [
+  'https://esm.sh/sculta-3d@0.4.6/edge',
+  'https://cdn.jsdelivr.net/npm/sculta-3d@0.4.6/dist/edge.js'
+];
+const PINNED_CDN_WASM = 'https://cdn.jsdelivr.net/npm/sculta-3d@0.4.6/wasm/sculta.wasm';
 
 const gltfLoader = new GLTFLoader();
 
-let scultaMod = null;
+let scultaInstance = null;
 let initPromise = null;
 let loadSource = 'unloaded'; // 'local' | 'cdn' | 'failed'
 
@@ -31,26 +34,43 @@ async function importScultaGlue() {
     const res = await fetch(LOCAL_GLUE_URL, { method: 'HEAD' });
     if (res.ok) return await import(LOCAL_GLUE_URL);
   } catch (_) {}
-  return await import(PINNED_CDN_GLUE);
+
+  let lastErr = null;
+  for (const url of PINNED_CDN_GLUES) {
+    try {
+      return await import(url);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Unable to load Sculta edge glue');
 }
 
 /**
  * Lazy-loads and initializes Sculta WASM once.
- * Returns the Sculta module API or null on failure (never throws to crash the app).
+ * Returns the initialized Sculta API object or null on failure (never crashes app boot).
  */
 export async function initSculta() {
-  if (scultaMod) return scultaMod;
+  if (scultaInstance) return scultaInstance;
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
     try {
       const [mod, wasmUrl] = await Promise.all([importScultaGlue(), resolveWasmUrl()]);
+
+      // Path A: sculta-3d/edge API -> loadSculta(fetch(wasmUrl))
+      if (typeof mod.loadSculta === 'function') {
+        scultaInstance = await mod.loadSculta(fetch(wasmUrl));
+        return scultaInstance;
+      }
+
+      // Path B: standard wasm-bindgen default/init(wasmUrl)
       const initFn = mod.default || mod.init;
       if (typeof initFn === 'function') {
         await initFn(wasmUrl);
       }
-      scultaMod = mod;
-      return scultaMod;
+      scultaInstance = mod;
+      return scultaInstance;
     } catch (err) {
       console.warn('[Sculta] WASM init failed, fallback will be used:', err);
       loadSource = 'failed';
@@ -62,8 +82,30 @@ export async function initSculta() {
   return initPromise;
 }
 
-export const isScultaReady = () => Boolean(scultaMod);
+export const isScultaReady = () => Boolean(scultaInstance);
 export const getScultaSource = () => loadSource;
+
+function evalScultaScript(api, cleanScript) {
+  const evalFn = api.evalPipe || api.evaluate || api.eval;
+  if (typeof evalFn !== 'function') {
+    throw new Error('Incompatible Sculta WASM exports (no eval function)');
+  }
+  return evalFn.call(api, cleanScript, { strict: true });
+}
+
+function exportScultaBytes(api, handle, fmt) {
+  const f = String(fmt || 'glb').toLowerCase();
+  const exportFn = api.exportMesh || api.exportBytes || api.export;
+  if (typeof exportFn === 'function') {
+    return exportFn.call(api, handle, f);
+  }
+  const methodMap = { glb: 'toGlb', step: 'toStep', stl: 'toStl', '3mf': 'to3mf' };
+  const mName = methodMap[f];
+  if (handle && mName && typeof handle[mName] === 'function') {
+    return handle[mName]();
+  }
+  throw new Error(`Sculta export format "${f}" not supported by this WASM build`);
+}
 
 function makeScultaMaterial(colorHex, matType = 'matte', wf = false) {
   const col = new THREE.Color(colorHex || '#22d3ee');
@@ -120,19 +162,13 @@ export async function compileScultaToThree(script, { color = '#22d3ee', mat = 'm
   const cleanScript = String(script || '').trim();
   if (!cleanScript) return null;
 
-  const mod = await initSculta();
-  if (!mod) return null;
+  const api = await initSculta();
+  if (!api) return null;
 
   let handle = null;
   try {
-    const evalFn = mod.evalPipe || mod.evaluate || mod.eval;
-    const exportFn = mod.exportMesh || mod.exportBytes;
-    if (typeof evalFn !== 'function' || typeof exportFn !== 'function') {
-      throw new Error('Incompatible Sculta WASM exports');
-    }
-
-    handle = evalFn(cleanScript, { strict: true });
-    const glbBytes = exportFn(handle, 'glb');
+    handle = evalScultaScript(api, cleanScript);
+    const glbBytes = exportScultaBytes(api, handle, 'glb');
     const buf = glbBytes instanceof ArrayBuffer
       ? glbBytes
       : glbBytes.buffer.slice(glbBytes.byteOffset, glbBytes.byteOffset + glbBytes.byteLength);
@@ -165,18 +201,16 @@ export async function exportScultaCAD(script, format = 'step', name = 'SpatialSy
     return false;
   }
 
-  const mod = await initSculta();
-  if (!mod) {
+  const api = await initSculta();
+  if (!api) {
     toast('Sculta WASM engine unavailable (check Js/wasm/sculta.wasm)', 'err');
     return false;
   }
 
   let handle = null;
   try {
-    const evalFn = mod.evalPipe || mod.evaluate || mod.eval;
-    const exportFn = mod.exportMesh || mod.exportBytes;
-    handle = evalFn(cleanScript, { strict: true });
-    const out = exportFn(handle, fmt);
+    handle = evalScultaScript(api, cleanScript);
+    const out = exportScultaBytes(api, handle, fmt);
 
     const mimeMap = {
       step: 'application/step',
