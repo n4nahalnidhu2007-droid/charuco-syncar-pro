@@ -35,7 +35,7 @@ const MIN_MIC_START_GAP_MS = 280;
 const MAX_EMPTY_FOLLOWUP_CYCLES = 3;
 
 const SCULTA_TEST_FLANGE_SCRIPT =
-  'cyl(r=32, h=8) | cut(cyl(r=12, h=14)) | cut(cyl(r=3.5, h=14) @ [22,0,0]) | cut(cyl(r=3.5, h=14) @ [-22,0,0]) | cut(cyl(r=3.5, h=14) @ [0,0,22]) | cut(cyl(r=3.5, h=14) @ [0,0,-22])';
+  'flange = cyl(r=32, h=8) | cut(cyl(r=12, h=14)) | cut(cyl(r=3.5, h=14), at=[22,0,0]) | cut(cyl(r=3.5, h=14), at=[-22,0,0]) | cut(cyl(r=3.5, h=14), at=[0,0,22]) | cut(cyl(r=3.5, h=14), at=[0,0,-22])';
 
 const GREETINGS = [
   'SpatialSync AI ready. How can I help?',
@@ -1066,7 +1066,13 @@ Action types:
 - select: {"type":"select","target":"Gyro-Core"} or {"type":"select_cycle","dir":1}
 - move: {"type":"move","target":"optional name","rightMm":40,"fwdMm":0,"upMm":0} OR {"type":"move","target":"optional","slot":"left|right|front|back|center"}
 - delete: {"type":"delete","target":"optional name (omit to delete selected)"} OR {"type":"clear_all"}
-- build precision B-rep CAD part (PREFERRED for mechanical parts, flanges, brackets, enclosures, mounts, beveled parts in mm): {"type":"sculta","name":"Mounting Flange","color":"#38bdf8","mat":"metal|matte|glass","slot":"auto|center|left|right","script":"cyl(r=32, h=8) | cut(cyl(r=12, h=14)) | cut(cyl(r=3.5, h=14) @ [22,0,0])"}
+- build precision B-rep CAD part (PREFERRED for mechanical parts, flanges, brackets, enclosures, mounts, beveled parts in mm):
+  {"type":"sculta","name":"Mounting Flange","color":"#38bdf8","mat":"metal|matte|glass","slot":"auto|center|left|right","script":"part = cyl(r=32, h=8) | cut(cyl(r=12, h=14)) | cut(cyl(r=3.5, h=14), at=[22,0,0])"}
+  SCULTA-PIPE RULES:
+  * Always assign to a variable (e.g. "part = ...") and use millimeters (20-120 mm).
+  * Primitives: box(w, h, d), cyl(r=R, h=H), sphere(r=R), cone(r1=R1, r2=R2, h=H).
+  * Pipe ops: | union(shape, at=[x,y,z]) | cut(shape, at=[x,y,z]) | bevel(r=2) | shell(t=2).
+  * Make cutting tools slightly taller than the base part so through-holes cut cleanly without coplanar faces.
 - build simple CSG CAD part (fallback ops in mm): {"type":"cad","name":"Phone Stand","color":"#38bdf8","mat":"matte|metal|glass","slot":"auto|center|left|right","ops":[{"op":"base","shape":"box|cylinder|sphere|cone|wedge","size":[w,h,d],"pos":[x,y,z],"rot":[rx,ry,rz]},{"op":"add|cut|intersect","shape":"...","size":[w,h,d],"pos":[x,y,z],"rot":[rx,ry,rz]}]}
 - export CAD / 3D print: {"type":"export_cad","format":"step|3mf|stl"} or {"type":"export_stl"}
 - object: move_center, scale(mode:"mult|abs",value,target), rotate(rx,ry,rz,target), spin(value,target), explode(value:0|1,target), wireframe(value,target), color(hex,word,target), visibility(value,target), duplicate(target), undo, reset_obj(target), reset_all
