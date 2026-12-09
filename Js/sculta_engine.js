@@ -2,77 +2,60 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clamp, toast } from './state.js';
 
-// Self-hosted WASM in Js/wasm/ with pinned CDN fallback
+// Self-hosted zero-import WASM binary in Js/wasm/
 const LOCAL_WASM_URL = new URL('./wasm/sculta.wasm', import.meta.url).href;
-const LOCAL_GLUE_URL = new URL('./wasm/sculta_edge.js', import.meta.url).href;
-const PINNED_CDN_GLUES = [
-  'https://esm.sh/sculta-3d@0.4.6/edge',
-  'https://cdn.jsdelivr.net/npm/sculta-3d@0.4.6/dist/edge.js'
-];
-const PINNED_CDN_WASM = 'https://cdn.jsdelivr.net/npm/sculta-3d@0.4.6/wasm/sculta.wasm';
 
 const gltfLoader = new GLTFLoader();
+const utf8Enc = new TextEncoder();
+const utf8Dec = new TextDecoder();
 
-let scultaInstance = null;
+let wasmExports = null;
 let initPromise = null;
-let loadSource = 'unloaded'; // 'local' | 'cdn' | 'failed'
-
-async function resolveWasmUrl() {
-  try {
-    const res = await fetch(LOCAL_WASM_URL, { method: 'HEAD' });
-    if (res.ok) {
-      loadSource = 'local';
-      return LOCAL_WASM_URL;
-    }
-  } catch (_) {}
-  loadSource = 'cdn';
-  return PINNED_CDN_WASM;
-}
-
-async function importScultaGlue() {
-  try {
-    const res = await fetch(LOCAL_GLUE_URL, { method: 'HEAD' });
-    if (res.ok) return await import(LOCAL_GLUE_URL);
-  } catch (_) {}
-
-  let lastErr = null;
-  for (const url of PINNED_CDN_GLUES) {
-    try {
-      return await import(url);
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-  throw lastErr || new Error('Unable to load Sculta edge glue');
-}
+let loadSource = 'unloaded'; // 'local-wasm' | 'failed'
+let lastScultaError = '';
 
 /**
- * Lazy-loads and initializes Sculta WASM once.
- * Returns the initialized Sculta API object or null on failure (never crashes app boot).
+ * Lazy-loads and instantiates your self-hosted Js/wasm/sculta.wasm directly.
+ * Zero external CDN glue required.
  */
 export async function initSculta() {
-  if (scultaInstance) return scultaInstance;
+  if (wasmExports) return wasmExports;
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
     try {
-      const [mod, wasmUrl] = await Promise.all([importScultaGlue(), resolveWasmUrl()]);
+      let instance = null;
+      const res = await fetch(LOCAL_WASM_URL);
+      if (!res.ok) throw new Error(`HTTP ${res.status} fetching Js/wasm/sculta.wasm`);
 
-      // Path A: sculta-3d/edge API -> loadSculta(fetch(wasmUrl))
-      if (typeof mod.loadSculta === 'function') {
-        scultaInstance = await mod.loadSculta(fetch(wasmUrl));
-        return scultaInstance;
+      if (typeof WebAssembly.instantiateStreaming === 'function') {
+        try {
+          const streamed = await WebAssembly.instantiateStreaming(res.clone(), {});
+          instance = streamed.instance;
+        } catch (_) {
+          // Fallback if server MIME type is not application/wasm
+          const buf = await res.arrayBuffer();
+          const inst = await WebAssembly.instantiate(buf, {});
+          instance = inst.instance;
+        }
+      } else {
+        const buf = await res.arrayBuffer();
+        const inst = await WebAssembly.instantiate(buf, {});
+        instance = inst.instance;
       }
 
-      // Path B: standard wasm-bindgen default/init(wasmUrl)
-      const initFn = mod.default || mod.init;
-      if (typeof initFn === 'function') {
-        await initFn(wasmUrl);
+      if (!instance || !instance.exports || !instance.exports.memory) {
+        throw new Error('WASM loaded but missing linear memory export');
       }
-      scultaInstance = mod;
-      return scultaInstance;
+
+      wasmExports = instance.exports;
+      loadSource = 'local-wasm';
+      lastScultaError = '';
+      console.log('[Sculta] Native WASM ready:', Object.keys(wasmExports).filter((k) => k.startsWith('sculta_')));
+      return wasmExports;
     } catch (err) {
-      console.warn('[Sculta] WASM init failed, fallback will be used:', err);
+      lastScultaError = err?.message || String(err);
+      console.warn('[Sculta] Native WASM init failed:', lastScultaError);
       loadSource = 'failed';
       initPromise = null;
       return null;
@@ -82,29 +65,107 @@ export async function initSculta() {
   return initPromise;
 }
 
-export const isScultaReady = () => Boolean(scultaInstance);
+export const isScultaReady = () => Boolean(wasmExports);
 export const getScultaSource = () => loadSource;
+export const getLastScultaError = () => lastScultaError;
 
-function evalScultaScript(api, cleanScript) {
-  const evalFn = api.evalPipe || api.evaluate || api.eval;
-  if (typeof evalFn !== 'function') {
-    throw new Error('Incompatible Sculta WASM exports (no eval function)');
-  }
-  return evalFn.call(api, cleanScript, { strict: true });
+function writeUtf8(exp, str) {
+  const bytes = utf8Enc.encode(str);
+  const alloc = exp.sculta_alloc;
+  if (typeof alloc !== 'function') throw new Error('Missing sculta_alloc export');
+  const ptr = alloc(bytes.length || 1);
+  if (!ptr) throw new Error('WASM allocation failed');
+  new Uint8Array(exp.memory.buffer, ptr, bytes.length).set(bytes);
+  return { ptr, len: bytes.length };
 }
 
-function exportScultaBytes(api, handle, fmt) {
-  const f = String(fmt || 'glb').toLowerCase();
-  const exportFn = api.exportMesh || api.exportBytes || api.export;
-  if (typeof exportFn === 'function') {
-    return exportFn.call(api, handle, f);
+function freeUtf8(exp, ptr, len) {
+  if (!ptr) return;
+  try {
+    if (typeof exp.sculta_dealloc === 'function') {
+      exp.sculta_dealloc(ptr, len || 1);
+    }
+  } catch (_) {}
+}
+
+function consumeResult(exp, resHandle) {
+  if (!resHandle) {
+    return { isErr: true, bytes: new Uint8Array(0), text: 'WASM returned null result handle' };
   }
-  const methodMap = { glb: 'toGlb', step: 'toStep', stl: 'toStl', '3mf': 'to3mf' };
-  const mName = methodMap[f];
-  if (handle && mName && typeof handle[mName] === 'function') {
-    return handle[mName]();
+  try {
+    const isErr = typeof exp.sculta_result_is_err === 'function'
+      ? Boolean(exp.sculta_result_is_err(resHandle))
+      : false;
+    const ptr = typeof exp.sculta_result_ptr === 'function' ? exp.sculta_result_ptr(resHandle) : 0;
+    const len = typeof exp.sculta_result_len === 'function' ? exp.sculta_result_len(resHandle) : 0;
+    const bytes = (ptr && len > 0)
+      ? new Uint8Array(exp.memory.buffer, ptr, len).slice()
+      : new Uint8Array(0);
+    const text = isErr ? utf8Dec.decode(bytes) : '';
+    return { isErr, bytes, text };
+  } finally {
+    if (typeof exp.sculta_result_free === 'function') {
+      try { exp.sculta_result_free(resHandle); } catch (_) {}
+    }
   }
-  throw new Error(`Sculta export format "${f}" not supported by this WASM build`);
+}
+
+/**
+ * Evaluates a Sculta-Pipe script inside an isolated WASM session and exports
+ * the resulting scene in the requested format ('glb', 'step', '3mf', 'stl').
+ */
+async function evalAndExportBytes(script, format = 'glb') {
+  const exp = await initSculta();
+  if (!exp) throw new Error(lastScultaError || 'Sculta WASM not loaded');
+
+  if (typeof exp.sculta_session_new !== 'function' || typeof exp.sculta_session_eval !== 'function') {
+    throw new Error('WASM missing sculta_session_new / sculta_session_eval exports');
+  }
+
+  const session = exp.sculta_session_new();
+  if (!session) throw new Error('Failed to create Sculta WASM session');
+
+  try {
+    // 1. Evaluate pipe script
+    const sBuf = writeUtf8(exp, script);
+    let evalRes;
+    try {
+      evalRes = consumeResult(exp, exp.sculta_session_eval(session, sBuf.ptr, sBuf.len));
+    } finally {
+      freeUtf8(exp, sBuf.ptr, sBuf.len);
+    }
+    if (evalRes.isErr) {
+      throw new Error(evalRes.text || 'Sculta script syntax error');
+    }
+
+    // 2. Export scene bytes
+    const fmt = String(format || 'glb').toLowerCase();
+    const fBuf = writeUtf8(exp, fmt);
+    let exportRes;
+    try {
+      const exportFn = exp.sculta_session_export_scene || exp.sculta_session_export;
+      if (typeof exportFn !== 'function') {
+        throw new Error('WASM missing sculta_session_export_scene / sculta_session_export');
+      }
+      exportRes = consumeResult(exp, exportFn(session, fBuf.ptr, fBuf.len));
+    } finally {
+      freeUtf8(exp, fBuf.ptr, fBuf.len);
+    }
+
+    if (exportRes.isErr) {
+      throw new Error(exportRes.text || `Sculta export (${fmt}) failed`);
+    }
+    if (!exportRes.bytes || exportRes.bytes.byteLength === 0) {
+      throw new Error(`Sculta export (${fmt}) returned 0 bytes`);
+    }
+
+    lastScultaError = '';
+    return exportRes.bytes;
+  } finally {
+    if (typeof exp.sculta_session_free === 'function') {
+      try { exp.sculta_session_free(session); } catch (_) {}
+    }
+  }
 }
 
 function makeScultaMaterial(colorHex, matType = 'matte', wf = false) {
@@ -155,23 +216,19 @@ function groundAndCenter(rawScene, { color, mat, wf, unitScale }) {
 }
 
 /**
- * Compiles a Sculta pipe script into a Three.js Group ready for SpatialSync.
+ * Compiles a Sculta-Pipe script into a Three.js Group ready for SpatialSync.
  * Returns { root, anim: [], exp: [] } or null if compilation fails.
  */
 export async function compileScultaToThree(script, { color = '#22d3ee', mat = 'matte', wf = false, unitScale = 0.001 } = {}) {
   const cleanScript = String(script || '').trim();
-  if (!cleanScript) return null;
+  if (!cleanScript) {
+    lastScultaError = 'Empty Sculta script';
+    return null;
+  }
 
-  const api = await initSculta();
-  if (!api) return null;
-
-  let handle = null;
   try {
-    handle = evalScultaScript(api, cleanScript);
-    const glbBytes = exportScultaBytes(api, handle, 'glb');
-    const buf = glbBytes instanceof ArrayBuffer
-      ? glbBytes
-      : glbBytes.buffer.slice(glbBytes.byteOffset, glbBytes.byteOffset + glbBytes.byteLength);
+    const glbBytes = await evalAndExportBytes(cleanScript, 'glb');
+    const buf = glbBytes.buffer.slice(glbBytes.byteOffset, glbBytes.byteOffset + glbBytes.byteLength);
 
     const rawScene = await new Promise((resolve, reject) => {
       gltfLoader.parse(buf, '', (gltf) => resolve(gltf.scene || gltf.scenes[0]), reject);
@@ -180,17 +237,14 @@ export async function compileScultaToThree(script, { color = '#22d3ee', mat = 'm
     const root = groundAndCenter(rawScene, { color, mat, wf, unitScale });
     return { root, anim: [], exp: [] };
   } catch (err) {
-    console.warn('[Sculta] Pipe compile error:', err);
+    lastScultaError = err?.message || String(err);
+    console.warn('[Sculta] Pipe compile error:', lastScultaError);
     return null;
-  } finally {
-    if (handle && typeof handle.free === 'function') {
-      try { handle.free(); } catch (_) {}
-    }
   }
 }
 
 /**
- * Exports a Sculta pipe script directly to real CAD / 3D-printing formats:
+ * Exports a Sculta-Pipe script directly to real CAD / 3D-printing formats:
  * 'step' (.step), '3mf' (.3mf), 'stl' (.stl), or 'glb' (.glb).
  */
 export async function exportScultaCAD(script, format = 'step', name = 'SpatialSync_CAD') {
@@ -201,17 +255,8 @@ export async function exportScultaCAD(script, format = 'step', name = 'SpatialSy
     return false;
   }
 
-  const api = await initSculta();
-  if (!api) {
-    toast('Sculta WASM engine unavailable (check Js/wasm/sculta.wasm)', 'err');
-    return false;
-  }
-
-  let handle = null;
   try {
-    handle = evalScultaScript(api, cleanScript);
-    const out = exportScultaBytes(api, handle, fmt);
-
+    const out = await evalAndExportBytes(cleanScript, fmt);
     const mimeMap = {
       step: 'application/step',
       '3mf': 'model/3mf',
@@ -233,11 +278,8 @@ export async function exportScultaCAD(script, format = 'step', name = 'SpatialSy
     toast(`Exported ${safeName}.${fmt} (1:1 mm B-rep CAD)!`, 'ok');
     return true;
   } catch (err) {
-    toast(`Sculta .${fmt} export failed: ` + (err?.message || 'Unknown error'), 'err');
+    lastScultaError = err?.message || String(err);
+    toast(`Sculta .${fmt} export failed: ` + lastScultaError.slice(0, 90), 'err');
     return false;
-  } finally {
-    if (handle && typeof handle.free === 'function') {
-      try { handle.free(); } catch (_) {}
-    }
   }
 }
