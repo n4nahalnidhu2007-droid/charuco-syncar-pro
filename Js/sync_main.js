@@ -1378,21 +1378,29 @@ function animate(now) {
 
     if (runCharuco && !STATE.poseSoftLocked) {
       try {
-        const res = tracker.processFrame(camVideo, STATE.fovDeg);
-        const szChg = res.w > 0 && (res.w !== STATE.lastTrackerRes.w || res.h !== STATE.lastTrackerRes.h);
-        STATE.lastTrackerRes = res;
-        if (szChg) updateCameraProjection();
-        STATE.markerCount = res.detected.length;
+        // Non-blocking background worker dispatch
+        tracker.dispatchFrame(camVideo, STATE.fovDeg);
 
-        if (res.pose) {
-          STATE.arLocked = true; STATE.lastLockTime = now;
-          applyPoseFusion(res.pose.position, res.pose.quaternion);
-          recordIOSGyroAnchor(STATE.smoothPos, STATE.smoothQuat);
-          anchorGroup.position.copy(STATE.smoothPos);
-          anchorGroup.quaternion.copy(STATE.smoothQuat);
-          const camLoc = STATE.smoothPos.clone().negate().applyQuaternion(STATE.smoothQuat.clone().invert());
-          STATE.currentAzimuthDeg = (((Math.atan2(camLoc.x, camLoc.z) * 180) / Math.PI) + 360) % 360;
-        } else if (now - STATE.lastLockTime > 320) {
+        // Consume latest completed worker result (if ready)
+        const res = tracker.consumeResult();
+        if (res) {
+          const szChg = res.w > 0 && (res.w !== STATE.lastTrackerRes.w || res.h !== STATE.lastTrackerRes.h);
+          STATE.lastTrackerRes = res;
+          if (szChg) updateCameraProjection();
+          STATE.markerCount = res.detected.length;
+
+          if (res.pose) {
+            STATE.arLocked = true; STATE.lastLockTime = now;
+            applyPoseFusion(res.pose.position, res.pose.quaternion);
+            recordIOSGyroAnchor(STATE.smoothPos, STATE.smoothQuat);
+            anchorGroup.position.copy(STATE.smoothPos);
+            anchorGroup.quaternion.copy(STATE.smoothQuat);
+            const camLoc = STATE.smoothPos.clone().negate().applyQuaternion(STATE.smoothQuat.clone().invert());
+            STATE.currentAzimuthDeg = (((Math.atan2(camLoc.x, camLoc.z) * 180) / Math.PI) + 360) % 360;
+          }
+        }
+
+        if (now - STATE.lastLockTime > 320) {
           if (isIOSSpatialActive() && applyIOSGyroHold()) {
             STATE.arLocked = false;
             anchorGroup.position.copy(STATE.smoothPos);
