@@ -13,6 +13,7 @@ import {
   exportSelectedObjectSTL, exportSelectedObjectCAD
 } from './scene3d.js';
 import { getScultaSpec, validateScultaScript } from './cad_builder.js';
+import { createThinkingOrb3D, drawMiniOrb2D, createMiniOrb2D } from './thinking_orb.js';
 import { SpatialOS, toggleARScreen } from './spatial_ai.js';
 import { DepthOcclusion } from './depth_occlusion.js';
 import { AIDepthEngine } from './ai_depth.js';
@@ -144,52 +145,13 @@ function getActiveCam() {
 }
 
 /* =========================================================================
-   HOLO-BUDDY: PROCEDURAL 3D FLYING AI COMPANION (ZERO-GC, NON-RAYCASTABLE)
+   3D VOLUMETRIC THINKING ORB COMPANION (REPLACES SOLID VISOR BUDDY)
    ========================================================================= */
 const VoiceBuddy3D = (() => {
-  const root = new THREE.Group();
+  const orb = createThinkingOrb3D({ radius: 0.024 });
+  const root = orb.group;
   root.visible = false;
   anchorGroup.add(root);
-
-  const noRay = () => {};
-  const shellMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.24, metalness: 0.85, envMapIntensity: 1.3 });
-  const coreMat  = new THREE.MeshStandardMaterial({ color: 0x22d3ee, emissive: 0x22d3ee, emissiveIntensity: 1.0, roughness: 0.15, metalness: 0.2 });
-  const ringMat  = new THREE.MeshStandardMaterial({ color: 0x67e8f9, emissive: 0x22d3ee, emissiveIntensity: 0.65, roughness: 0.2, metalness: 0.7 });
-  const eyeMat   = new THREE.MeshBasicMaterial({ color: 0xecfeff });
-  const waveMat  = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false });
-
-  const body = new THREE.Mesh(new THREE.SphereGeometry(0.014, 20, 16), shellMat);
-  body.castShadow = true;
-  body.raycast = noRay;
-  root.add(body);
-
-  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.0085, 1), coreMat);
-  core.raycast = noRay;
-  root.add(core);
-
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.0065, 0.004), new THREE.MeshStandardMaterial({ color: 0x020617, roughness: 0.1, metalness: 0.9 }));
-  visor.position.set(0, 0.001, 0.012);
-  visor.raycast = noRay;
-  root.add(visor);
-
-  const eyeGeo = new THREE.SphereGeometry(0.0021, 10, 8);
-  const eyeL = new THREE.Mesh(eyeGeo, eyeMat); eyeL.position.set(-0.0042, 0.0012, 0.0142); eyeL.raycast = noRay;
-  const eyeR = new THREE.Mesh(eyeGeo, eyeMat); eyeR.position.set( 0.0042, 0.0012, 0.0142); eyeR.raycast = noRay;
-  root.add(eyeL, eyeR);
-
-  const ring1 = new THREE.Mesh(new THREE.TorusGeometry(0.021, 0.0014, 10, 32), ringMat);
-  ring1.rotation.x = Math.PI * 0.42;
-  ring1.raycast = noRay;
-  root.add(ring1);
-
-  const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.0011, 8, 32), ringMat);
-  ring2.rotation.y = Math.PI * 0.35;
-  ring2.raycast = noRay;
-  root.add(ring2);
-
-  const waveHalo = new THREE.Mesh(new THREE.RingGeometry(0.024, 0.029, 32).rotateX(-Math.PI / 2), waveMat);
-  waveHalo.raycast = noRay;
-  root.add(waveHalo);
 
   let enabled = true;
   let status = 'idle';
@@ -198,19 +160,9 @@ const VoiceBuddy3D = (() => {
   let wakeUntil = 0;
   let curScale = 0.001;
   let flightPhase = 0;
+  let audioLevel = 0;
 
   const _tPos = new THREE.Vector3(0.08, 0.13, 0.02);
-  const _camW = new THREE.Vector3();
-  const _camL = new THREE.Vector3();
-  const _colTarget = new THREE.Color(0x22d3ee);
-
-  const STATE_COLORS = {
-    idle:      0x64748b,
-    listening: 0x22d3ee,
-    thinking:  0xfbbf24,
-    speaking:  0xa78bfa,
-    acting:    0x34d399
-  };
 
   function isActive() {
     if (!enabled || STATE.inLobby) return false;
@@ -228,6 +180,10 @@ const VoiceBuddy3D = (() => {
     if (actFlashMs > 0) actionFlashUntil = now + actFlashMs;
   }
 
+  function setAudioLevel(lvl) {
+    audioLevel = clamp(Number(lvl) || 0, 0, 1);
+  }
+
   function update(dt = 0.016, now = performance.now()) {
     const wantVisible = enabled && !STATE.inLobby && (status !== 'idle' || now < actionFlashUntil);
     const targetScale = wantVisible ? 1.0 : 0.001;
@@ -241,81 +197,46 @@ const VoiceBuddy3D = (() => {
     root.scale.setScalar(curScale);
 
     const effState = now < actionFlashUntil ? 'acting' : status;
-    flightPhase += dt * (effState === 'thinking' ? 3.2 : effState === 'speaking' ? 2.4 : 1.35);
-
-    _colTarget.setHex(STATE_COLORS[effState] || 0x22d3ee);
-    coreMat.color.lerp(_colTarget, 0.14);
-    coreMat.emissive.lerp(_colTarget, 0.14);
-    ringMat.emissive.lerp(_colTarget, 0.14);
-    waveMat.color.lerp(_colTarget, 0.14);
+    flightPhase += dt * (effState === 'thinking' || effState === 'shaping' ? 2.6 : effState === 'speaking' ? 2.0 : 1.15);
 
     const rt = (targetObjId && objectRuntimes.get(targetObjId)) || (STATE.selectedId && objectRuntimes.get(STATE.selectedId)) || null;
     if (effState === 'acting' && rt) {
       _tPos.set(rt.pivot.position.x, clamp(rt.pivot.position.y + 0.105, 0.095, 0.175), rt.pivot.position.z);
     } else if (now < wakeUntil) {
       _tPos.set(0.04, 0.125 + Math.sin(flightPhase * 3.5) * 0.012, 0.06);
+    } else if (effState === 'shaping') {
+      const bx = rt ? clamp(rt.pivot.position.x, -0.10, 0.10) : 0;
+      const bz = rt ? clamp(rt.pivot.position.z, -0.08, 0.08) : 0;
+      _tPos.set(bx, 0.13 + Math.sin(flightPhase * 2.2) * 0.008, bz);
     } else if (effState === 'thinking') {
-      const r = 0.055;
-      _tPos.set(Math.cos(flightPhase) * r, 0.135 + Math.sin(flightPhase * 1.7) * 0.012, Math.sin(flightPhase) * r);
+      const r = 0.052;
+      _tPos.set(Math.cos(flightPhase) * r, 0.135 + Math.sin(flightPhase * 1.7) * 0.011, Math.sin(flightPhase) * r);
     } else if (effState === 'speaking') {
-      const bx = rt ? clamp(rt.pivot.position.x + 0.075, -0.13, 0.13) : 0.075;
+      const bx = rt ? clamp(rt.pivot.position.x + 0.072, -0.13, 0.13) : 0.072;
       const bz = rt ? clamp(rt.pivot.position.z + 0.03, -0.10, 0.10) : 0.03;
-      _tPos.set(bx, 0.125 + Math.sin(flightPhase * 2.8) * 0.014, bz);
+      _tPos.set(bx, 0.125 + Math.sin(flightPhase * 2.6) * 0.012, bz);
     } else {
       _tPos.set(
-        0.075 + Math.sin(flightPhase * 0.85) * 0.032,
-        0.125 + Math.sin(flightPhase * 1.7) * 0.010,
-        0.025 + Math.sin(flightPhase * 1.7) * 0.018
+        0.075 + Math.sin(flightPhase * 0.85) * 0.028,
+        0.125 + Math.sin(flightPhase * 1.7) * 0.009,
+        0.025 + Math.sin(flightPhase * 1.7) * 0.016
       );
     }
 
-    const posLerp = 1 - Math.exp(-(effState === 'acting' ? 7.5 : 4.2) * dt);
+    const posLerp = 1 - Math.exp(-(effState === 'acting' || effState === 'shaping' ? 7.5 : 4.2) * dt);
     root.position.lerp(_tPos, posLerp);
 
-    const activeCam = getActiveCam();
-    if (activeCam) {
-      activeCam.getWorldPosition(_camW);
-      _camL.copy(_camW);
-      anchorGroup.worldToLocal(_camL);
-      const tgtYaw = Math.atan2(_camL.x - root.position.x, _camL.z - root.position.z);
-      let dYaw = tgtYaw - root.rotation.y;
-      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
-      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
-      root.rotation.y += dYaw * clamp(dt * 6, 0.08, 0.3);
-    }
-
-    const tiltZ = effState === 'thinking' ? Math.sin(flightPhase) * 0.22 : Math.sin(flightPhase * 0.7) * 0.08;
-    const pitchX = now < wakeUntil ? Math.sin(flightPhase * 6) * 0.24 : (effState === 'acting' ? 0.28 : 0.05);
-    root.rotation.z += (tiltZ - root.rotation.z) * 0.15;
-    root.rotation.x += (pitchX - root.rotation.x) * 0.15;
-
-    const spinMult = effState === 'thinking' ? 3.8 : effState === 'acting' ? 4.5 : effState === 'speaking' ? 2.2 : 1.0;
-    ring1.rotation.z += dt * 1.8 * spinMult;
-    ring2.rotation.x -= dt * 1.4 * spinMult;
-    core.rotation.y += dt * 2.0 * spinMult;
-
-    if (effState === 'speaking' || effState === 'acting') {
-      const pulse = 1.0 + Math.abs(Math.sin(now * (effState === 'acting' ? 0.018 : 0.012))) * 0.65;
-      waveHalo.visible = true;
-      waveHalo.scale.setScalar(pulse);
-      waveMat.opacity = clamp(0.65 - (pulse - 1.0) * 0.6, 0.12, 0.65);
-    } else if (effState === 'listening') {
-      const breath = 1.0 + Math.sin(now * 0.005) * 0.12;
-      waveHalo.visible = true;
-      waveHalo.scale.setScalar(breath);
-      waveMat.opacity = 0.26;
-    } else {
-      waveHalo.visible = false;
-    }
-
-    const blink = (now % 4200) < 110;
-    eyeL.scale.y = blink ? 0.15 : 1.0;
-    eyeR.scale.y = blink ? 0.15 : 1.0;
+    // Gentle acoustic pulse when listening even without raw mic amplitude
+    const effAudio = effState === 'listening'
+      ? Math.max(audioLevel, 0.25 + 0.20 * Math.abs(Math.sin(now * 0.007)))
+      : 0;
+    orb.update(dt, now, effState, effAudio);
   }
 
   return {
     update,
     setState,
+    setAudioLevel,
     isActive,
     setEnabled(on) {
       enabled = Boolean(on);
@@ -332,13 +253,12 @@ const VoiceBuddy3D = (() => {
 const PRONOUN_RX = /^(?:it|this|that|one|this\s+one|that\s+one|the\s+one|current|selected|object|model|the\s+object|the\s+model|selected\s+object|current\s+object)$/i;
 
 function normalizeTargetQuery(raw) {
-  let s = String(raw || '')
+  return String(raw || '')
     .toLowerCase()
     .replace(/[-_.,!?'"`]+/g, ' ')
     .replace(/\b(please|can you|could you|the|my|a|an|this|that|current|selected|object|model|one)\b/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return s;
 }
 
 function isPronounTarget(raw) {
@@ -804,6 +724,7 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
       continue;
     }
     if (a.type === 'sculta') {
+      VoiceBuddy3D.setState('shaping', { objId: STATE.selectedId });
       const coords = computePlacementSlotCoords(a.slot);
       const script = String(a.script || '').trim() || SCULTA_TEST_FLANGE_SCRIPT;
       const overrides = {
@@ -1209,53 +1130,8 @@ async function callGeminiInteractive(userMessage, apiKey, historyTurns = [], { t
   throw lastErr || new Error('Gemini request failed');
 }
 
-/**
- * Dry-runs any AI-generated `sculta` actions through Js/wasm/sculta.wasm (~5 ms).
- * If a script has a syntax/selector error, asks Gemini once to repair it automatically.
- */
-async function repairScultaActionsIfNeeded(actions, apiKey, userMessage) {
-  if (!Array.isArray(actions) || !actions.length || !apiKey) return actions;
-  const out = [];
-
-  for (const a of actions) {
-    if (!a || a.type !== 'sculta' || !a.script) {
-      out.push(a);
-      continue;
-    }
-
-    const v1 = await validateScultaScript(a.script);
-    if (v1.ok) {
-      out.push(a);
-      continue;
-    }
-
-    // 1-shot auto-repair with exact WASM compiler error
-    try {
-      showLivePill('Repairing CAD script…', 'ai', 0);
-      const repairPrompt =
-        `Your Sculta-Pipe script for "${userMessage}" failed to compile.\n` +
-        `BROKEN SCRIPT:\n${a.script}\n` +
-        `COMPILER ERROR:\n${v1.error}\n` +
-        `Fix the script using ONLY valid syntax from SCULTA_SPEC and return JSON with the repaired "sculta" action.`;
-      const fixedRes = await callGeminiInteractive(repairPrompt, apiKey, []);
-      const fixedAct = (fixedRes.actions || []).find((x) => x && x.type === 'sculta' && x.script);
-      if (fixedAct) {
-        const v2 = await validateScultaScript(fixedAct.script);
-        if (v2.ok) {
-          out.push({ ...a, ...fixedAct });
-          continue;
-        }
-      }
-    } catch (_) {}
-
-    // If repair still failed, notify user clearly instead of spawning an empty/broken object
-    toast(`CAD script error: ${v1.error.slice(0, 100)}`, 'warn');
-  }
-  return out;
-}
-
 /* =========================================================================
-   TRANSPARENT 3D FLOATING VOICE CHAT (OPTIONAL, NON-BLOCKING, 4 FPS THROTTLED)
+   SMOKED-GLASS 3D FLOATING VOICE CHAT WITH LIVE THINKING ORB HEADER
    ========================================================================= */
 const VoiceChat3D = (() => {
   const group = new THREE.Group();
@@ -1269,7 +1145,7 @@ const VoiceChat3D = (() => {
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
 
-  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.68, depthWrite: false, depthTest: true, side: THREE.DoubleSide });
+  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.72, depthWrite: false, depthTest: true, side: THREE.DoubleSide });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, CV_H / CV_W), mat);
   mesh.renderOrder = 35; mesh.frustumCulled = false; mesh.raycast = () => {};
   group.add(mesh);
@@ -1304,22 +1180,47 @@ const VoiceChat3D = (() => {
   }
 
   function redraw(now = performance.now()) {
-    const dotCol = hud.status === 'listening' ? '#22d3ee' : hud.status === 'thinking' ? '#fbbf24' : hud.status === 'speaking' ? '#a78bfa' : '#64748b';
     ctx.clearRect(0, 0, CV_W, CV_H);
-    ctx.fillStyle = 'rgba(8, 13, 24, 0.56)'; roundRect(4, 4, CV_W - 8, CV_H - 8, 22); ctx.fill();
-    ctx.strokeStyle = dotCol; ctx.lineWidth = 2.5; roundRect(4, 4, CV_W - 8, CV_H - 8, 22); ctx.stroke();
-    ctx.beginPath(); ctx.arc(24, 25, 5.5, 0, Math.PI * 2); ctx.fillStyle = dotCol; ctx.fill();
-    ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#e2e8f0';
-    ctx.font = '700 14px "JetBrains Mono", monospace';
-    ctx.fillText(`SPATIALSYNC AI  •  ${hud.status.toUpperCase()}`, 38, 25);
-    ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(16, 42, CV_W - 32, 1.5);
-    ctx.font = '500 13.5px Inter, sans-serif'; ctx.fillStyle = 'rgba(148,163,184,0.88)';
-    if (hud.lastUser) ctx.fillText((wrapLines(`Last: "${hud.lastUser}"`, CV_W - 36, 1)[0] || ''), 18, 60);
-    if (hud.lastAi) { ctx.fillStyle = 'rgba(203,213,225,0.82)'; ctx.fillText((wrapLines(`AI: ${hud.lastAi}`, CV_W - 36, 1)[0] || ''), 18, 80); }
-    ctx.fillStyle = 'rgba(255,255,255,0.09)'; ctx.fillRect(16, 94, CV_W - 32, 1.5);
-    ctx.font = '700 18px Inter, sans-serif'; ctx.fillStyle = hud.liveRole === 'user' ? '#67e8f9' : '#f8fafc';
+
+    // Charcoal Smoked-Glass Surface + Top Specular Rim
+    ctx.fillStyle = 'rgba(22, 24, 30, 0.76)';
+    roundRect(4, 4, CV_W - 8, CV_H - 8, 24);
+    ctx.fill();
+
+    const sheen = ctx.createLinearGradient(0, 4, 0, 72);
+    sheen.addColorStop(0, 'rgba(255, 255, 255, 0.14)');
+    sheen.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
+    ctx.fillStyle = sheen;
+    roundRect(4, 4, CV_W - 8, 68, 24);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 2.0;
+    roundRect(4, 4, CV_W - 8, CV_H - 8, 24);
+    ctx.stroke();
+
+    // Live Mini Thinking Orb in Header
+    drawMiniOrb2D(ctx, 26, 26, 11, hud.status, now * 0.001);
+
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 13.5px "JetBrains Mono", monospace';
+    ctx.fillText(`SPATIALSYNC AI  •  ${hud.status.toUpperCase()}`, 46, 26);
+
+    ctx.fillStyle = 'rgba(255,255,255,0.10)'; ctx.fillRect(18, 46, CV_W - 36, 1.2);
+
+    ctx.font = '500 13px Inter, sans-serif'; ctx.fillStyle = 'rgba(226,232,240,0.68)';
+    if (hud.lastUser) ctx.fillText((wrapLines(`Last: "${hud.lastUser}"`, CV_W - 36, 1)[0] || ''), 18, 64);
+    if (hud.lastAi) {
+      ctx.fillStyle = 'rgba(226,232,240,0.82)';
+      ctx.fillText((wrapLines(`AI: ${hud.lastAi}`, CV_W - 36, 1)[0] || ''), 18, 83);
+    }
+
+    ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(18, 97, CV_W - 36, 1.2);
+    ctx.font = '700 17.5px Inter, sans-serif';
+    ctx.fillStyle = hud.liveRole === 'user' ? '#bae6fd' : '#ffffff';
     const lines = wrapLines(`${hud.liveRole === 'user' ? 'You: ' : 'AI: '}${hud.liveText || 'Listening…'}`, CV_W - 36, 3);
-    lines.forEach((ln, idx) => ctx.fillText(ln, 18, 120 + idx * 24));
+    lines.forEach((ln, idx) => ctx.fillText(ln, 18, 122 + idx * 23));
+
     tex.needsUpdate = true; dirty = false; lastDrawTs = now;
   }
 
@@ -1331,10 +1232,13 @@ const VoiceChat3D = (() => {
 
   function update(dt = 0.016, now = performance.now()) {
     if (!shouldRender()) { group.visible = false; currentOpacity = 0; hasSnapped = false; return; }
-    const targetOp = hud.status !== 'idle' ? 0.78 : ((now - hud.ts) > 12000 ? 0.28 : 0.56);
+    const targetOp = hud.status !== 'idle' ? 0.84 : ((now - hud.ts) > 12000 ? 0.32 : 0.62);
     currentOpacity += (targetOp - currentOpacity) * clamp(dt * 6, 0.08, 0.35);
     mat.opacity = currentOpacity; group.visible = true;
-    if (dirty && (now - lastDrawTs) >= 250) redraw(now);
+
+    // Redraw at ~8 FPS while active so the header Mini Thinking Orb animates smoothly
+    const interval = hud.status !== 'idle' ? 125 : 280;
+    if ((dirty || hud.status !== 'idle') && (now - lastDrawTs) >= interval) redraw(now);
 
     const activeCam = getActiveCam();
     if (!activeCam) return;
@@ -1395,12 +1299,12 @@ const VoiceChat3D = (() => {
 })();
 
 /* =========================================================================
-   VOICE AI CONTROLLER: FLYING 3D HOLO-BUDDY + BACKOFF MIC + IDEMPOTENT UI
+   VOICE AI CONTROLLER: 3D THINKING ORB + 2D MINI ORBS + AUTO-REPAIR
    ========================================================================= */
 export const VoiceAI = (() => {
   const SpeechCtor = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition || null) : null;
 
-  let initialized = false, recognition = null, listening = false, conversationActive = false, processingAI = false, speakingNow = false;
+  let initialized = false, recognition = null, listening = false, conversationActive = false, processingAI = false, speakingNow = false, shapingNow = false;
   let autoFollowUp = true, greetingEnabled = true, speakReplies = true, chat3DEnabled = false, buddyEnabled = true, brainMode = 'hybrid';
   let connectedModel = getCachedModelId(), greetingIdx = 0;
   let activeTurnToken = 0, turnCommitted = false, latestTranscript = '', idleDeadlineTs = 0, lastMicStartTs = 0, consecutiveEmptyTurns = 0;
@@ -1408,7 +1312,14 @@ export const VoiceAI = (() => {
   let pauseCommitTimer = null, restartTimer = null, idleTickInterval = null, pillHideTimer = null, speakGuardTimer = null;
 
   const chatMessages = [], geminiTurns = [];
-  let btnTopMic = null, btnArMic = null, btnPanelListen = null, badgeVoiceState = null, livePill = null, livePillText = null, livePillDot = null, chatLogEl = null;
+  let btnTopMic = null, btnArMic = null, btnPanelListen = null, badgeVoiceState = null, livePill = null, livePillText = null, chatLogEl = null;
+  let headerMiniOrb = null, pillMiniOrb = null;
+
+  function syncMiniOrbsState(explicitState = null) {
+    const st = explicitState || (shapingNow ? 'shaping' : listening ? 'listening' : speakingNow ? 'speaking' : processingAI ? 'thinking' : 'idle');
+    headerMiniOrb?.setState(st);
+    pillMiniOrb?.setState(st);
+  }
 
   function loadPrefs() {
     try {
@@ -1452,14 +1363,14 @@ export const VoiceAI = (() => {
     return new Promise((resolve) => {
       if ((!speakReplies && !force) || !msg || typeof window === 'undefined' || !window.speechSynthesis) { resolve(); return; }
       try {
-        clearTimeout(speakGuardTimer); window.speechSynthesis.cancel(); speakingNow = true;
+        clearTimeout(speakGuardTimer); window.speechSynthesis.cancel(); speakingNow = true; syncMiniOrbsState('speaking');
         let done = false;
-        const finish = () => { if (done) return; done = true; speakingNow = false; clearTimeout(speakGuardTimer); resolve(); };
+        const finish = () => { if (done) return; done = true; speakingNow = false; clearTimeout(speakGuardTimer); syncMiniOrbsState(); resolve(); };
         const u = new SpeechSynthesisUtterance(msg.slice(0, 180));
         u.rate = 1.1; u.pitch = 1.0; u.onend = finish; u.onerror = finish;
         window.speechSynthesis.speak(u);
         speakGuardTimer = setTimeout(finish, clamp(maxWaitMs, 600, 2200));
-      } catch (_) { speakingNow = false; resolve(); }
+      } catch (_) { speakingNow = false; syncMiniOrbsState(); resolve(); }
     });
   }
 
@@ -1473,7 +1384,7 @@ export const VoiceAI = (() => {
     if (!chatLogEl) chatLogEl = $('ai-chat-log');
     if (!chatLogEl) return;
     if (!chatMessages.length) {
-      chatLogEl.innerHTML = `<div class="ai-empty muted">Tap <b>Start Conversation</b>, tap <b>+ Sculta Flange</b> to test WASM, or hold <b>👍 Thumbs Up (1.0s)</b>!</div>`;
+      chatLogEl.innerHTML = `<div class="ai-empty muted">Tap <b>Start Conversation</b>, tap <b>+ Sculta Flange</b> to watch the Orb shape B-rep CAD, or hold <b>👍 Thumbs Up (1.0s)</b>!</div>`;
       return;
     }
     chatLogEl.innerHTML = chatMessages.map((m) => {
@@ -1491,41 +1402,39 @@ export const VoiceAI = (() => {
     const st = document.createElement('style');
     st.id = 'voice-ai-styles';
     st.textContent = `
-      @keyframes voicePulse { 0%{box-shadow:0 0 0 0 rgba(251,113,133,0.72);} 70%{box-shadow:0 0 0 9px rgba(251,113,133,0);} 100%{box-shadow:0 0 0 0 rgba(251,113,133,0);} }
-      .voice-listening { border-color:rgba(251,113,133,0.85)!important; background:rgba(244,63,94,0.24)!important; color:#fecdd3!important; animation:voicePulse 1.35s infinite; }
-      .voice-convo-wait { border-color:rgba(34,211,238,0.75)!important; background:rgba(34,211,238,0.16)!important; color:#cffafe!important; }
-      #voice-live-pill { position:fixed; bottom:calc(82px + env(safe-area-inset-bottom,0px)); left:50%; transform:translateX(-50%); z-index:46; display:none; align-items:center; gap:8px; max-width:min(92vw,430px); padding:8px 14px; border-radius:999px; background:rgba(9,14,26,0.94); border:1px solid rgba(34,211,238,0.55); backdrop-filter:blur(16px); box-shadow:0 12px 30px rgba(0,0,0,0.62); font-size:12px; font-weight:600; color:#f8fafc; pointer-events:auto; cursor:pointer; }
-      #voice-live-dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; background:#22d3ee; }
-      #voice-live-dot.rec { background:#fb7185; box-shadow:0 0 10px #fb7185; }
-      #voice-live-dot.ok  { background:#34d399; box-shadow:0 0 10px #34d399; }
-      #voice-live-dot.ai  { background:#a78bfa; box-shadow:0 0 10px #a78bfa; }
-      .ai-chat-log { display:flex; flex-direction:column; gap:7px; max-height:165px; min-height:54px; overflow-y:auto; padding:8px; border-radius:11px; background:rgba(5,8,17,0.78); border:1px solid rgba(255,255,255,0.09); }
+      @keyframes voicePulse { 0%{box-shadow:0 0 0 0 rgba(56,189,248,0.65);} 70%{box-shadow:0 0 0 9px rgba(56,189,248,0);} 100%{box-shadow:0 0 0 0 rgba(56,189,248,0);} }
+      .voice-listening { border-color:rgba(56,189,248,0.85)!important; background:rgba(14,165,233,0.26)!important; color:#ffffff!important; animation:voicePulse 1.35s infinite; }
+      .voice-convo-wait { border-color:rgba(255,255,255,0.34)!important; background:rgba(255,255,255,0.16)!important; color:#ffffff!important; }
+      #voice-live-pill { position:fixed; bottom:calc(82px + env(safe-area-inset-bottom,0px)); left:50%; transform:translateX(-50%); z-index:46; display:none; align-items:center; gap:9px; max-width:min(92vw,440px); padding:8px 15px 8px 10px; border-radius:999px; background:rgba(22,24,30,0.84); border:1px solid rgba(255,255,255,0.18); backdrop-filter:blur(24px) saturate(165%); -webkit-backdrop-filter:blur(24px) saturate(165%); box-shadow:0 16px 36px rgba(0,0,0,0.58), inset 0 1px 0 rgba(255,255,255,0.22); font-size:12px; font-weight:600; color:#f8fafc; pointer-events:auto; cursor:pointer; }
+      .ai-chat-log { display:flex; flex-direction:column; gap:7px; max-height:165px; min-height:54px; overflow-y:auto; padding:8px; border-radius:14px; background:rgba(10,12,16,0.56); border:1px solid rgba(255,255,255,0.09); box-shadow:inset 0 2px 6px rgba(0,0,0,0.34); }
       .ai-empty { text-align:center; padding:10px 6px; font-size:11px; }
       .ai-msg { display:flex; width:100%; } .ai-msg.user { justify-content:flex-end; } .ai-msg.bot { justify-content:flex-start; }
-      .ai-bubble { max-width:88%; padding:7px 10px; border-radius:12px; font-size:11.5px; line-height:1.4; color:#f1f5f9; background:rgba(30,41,59,0.85); border:1px solid rgba(255,255,255,0.1); }
-      .ai-msg.user .ai-bubble { background:rgba(34,211,238,0.16); border-color:rgba(34,211,238,0.4); color:#ecfeff; }
-      .ai-meta { display:flex; align-items:center; gap:6px; font-size:9.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:#94a3b8; margin-bottom:2px; }
-      .ai-model-tag { padding:1px 5px; border-radius:6px; font-family:'JetBrains Mono',monospace; background:rgba(167,139,250,0.18); color:#c4b5fd; font-size:9px; }
+      .ai-bubble { max-width:88%; padding:7px 11px; border-radius:14px; font-size:11.5px; line-height:1.42; color:#f1f5f9; background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.12); }
+      .ai-msg.user .ai-bubble { background:rgba(14,165,233,0.22); border-color:rgba(56,189,248,0.42); color:#f0f9ff; }
+      .ai-meta { display:flex; align-items:center; gap:6px; font-size:9.5px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:rgba(226,232,240,0.62); margin-bottom:2px; }
+      .ai-model-tag { padding:1px 6px; border-radius:999px; font-family:'JetBrains Mono',monospace; background:rgba(167,139,250,0.20); color:#ddd6fe; font-size:9px; }
       .ai-chips-row { display:flex; flex-wrap:wrap; gap:4px; margin-top:5px; }
-      .ai-act-chip { padding:2px 7px; border-radius:999px; font-size:10px; font-weight:600; background:rgba(16,185,129,0.2); border:1px solid rgba(52,211,153,0.45); color:#6ee7b7; }
+      .ai-act-chip { padding:2px 8px; border-radius:999px; font-size:10px; font-weight:600; background:rgba(16,185,129,0.22); border:1px solid rgba(52,211,153,0.42); color:#a7f3d0; }
       .ai-sugg-row { display:flex; gap:5px; overflow-x:auto; padding-bottom:2px; }
-      .ai-sugg-btn { padding:4px 9px; border-radius:999px; font-size:10.5px; font-weight:600; border:1px solid rgba(148,163,184,0.26); background:rgba(15,23,42,0.85); color:#cbd5e1; cursor:pointer; white-space:nowrap; flex-shrink:0; }
-      .ai-sugg-btn:hover { border-color:rgba(34,211,238,0.6); color:#67e8f9; }
+      .ai-sugg-btn { padding:5px 10px; border-radius:999px; font-size:10.5px; font-weight:600; border:1px solid rgba(255,255,255,0.14); background:rgba(255,255,255,0.07); color:#e2e8f0; cursor:pointer; white-space:nowrap; flex-shrink:0; transition:0.15s ease; }
+      .ai-sugg-btn:hover { border-color:rgba(56,189,248,0.55); background:rgba(255,255,255,0.14); color:#ffffff; }
     `;
     document.head.appendChild(st);
   }
 
-  function showLivePill(text, mode = 'rec', autoHideMs = 0) {
-    if (!livePill || !livePillText || !livePillDot) return;
+  function showLivePill(text, orbState = 'listening', autoHideMs = 0) {
+    if (!livePill || !livePillText) return;
     clearTimeout(pillHideTimer);
-    livePillText.textContent = text; livePillDot.className = mode; livePill.style.display = 'inline-flex';
-    if (autoHideMs > 0) pillHideTimer = setTimeout(() => { if (!listening && !processingAI && !conversationActive) livePill.style.display = 'none'; }, autoHideMs);
+    livePillText.textContent = text;
+    pillMiniOrb?.setState(orbState);
+    livePill.style.display = 'inline-flex';
+    if (autoHideMs > 0) pillHideTimer = setTimeout(() => { if (!listening && !processingAI && !conversationActive && !shapingNow) livePill.style.display = 'none'; }, autoHideMs);
   }
 
   function updateVoiceUI() {
     const hasKey = Boolean(getSavedGeminiKey());
     [btnTopMic, btnArMic].forEach((b) => { if (!b) return; b.classList.toggle('voice-listening', listening); b.classList.toggle('voice-convo-wait', !listening && conversationActive); });
-    if (btnTopMic) { const lbl = btnTopMic.querySelector('.lbl'); if (lbl) lbl.textContent = listening ? 'Listening' : (processingAI ? 'AI…' : (conversationActive ? 'Convo ON' : (hasKey ? 'AI Voice' : 'Voice'))); }
+    if (btnTopMic) { const lbl = btnTopMic.querySelector('.lbl'); if (lbl) lbl.textContent = shapingNow ? 'Shaping…' : listening ? 'Listening' : (processingAI ? 'Thinking…' : (conversationActive ? 'Convo ON' : (hasKey ? 'AI Voice' : 'Voice'))); }
     if (btnArMic) btnArMic.textContent = (listening || conversationActive) ? 'Stop' : (processingAI ? 'AI…' : 'Mic');
     if (!btnPanelListen) btnPanelListen = $('btn-voice-panel-listen');
     if (!badgeVoiceState) badgeVoiceState = $('badge-voice-state');
@@ -1535,11 +1444,11 @@ export const VoiceAI = (() => {
       btnPanelListen.classList.toggle('primary', !listening && !conversationActive);
     }
     if (badgeVoiceState) {
-      badgeVoiceState.textContent = listening ? 'Listening…' : speakingNow ? 'AI Speaking' : processingAI ? 'Thinking…' : (hasKey ? (connectedModel ? `Fast • ${connectedModel}` : 'Fast Hybrid + Gemini') : 'Fast Local Mode');
-      badgeVoiceState.className = listening ? 'badge warn' : (hasKey ? 'badge ok' : 'badge cyan');
+      badgeVoiceState.textContent = shapingNow ? 'Shaping B-Rep…' : listening ? 'Listening…' : speakingNow ? 'Speaking…' : processingAI ? 'Thinking…' : (hasKey ? (connectedModel ? `Fast • ${connectedModel}` : 'Fast Hybrid + Gemini') : 'Fast Local Mode');
+      badgeVoiceState.className = (listening || shapingNow) ? 'badge cyan' : processingAI ? 'badge warn' : (hasKey ? 'badge ok' : 'badge');
     }
     if ($('btn-voice-buddy-toggle')) {
-      $('btn-voice-buddy-toggle').textContent = `3D AI Buddy: ${buddyEnabled ? 'ON' : 'OFF'}`;
+      $('btn-voice-buddy-toggle').textContent = `3D AI Orb: ${buddyEnabled ? 'ON' : 'OFF'}`;
       $('btn-voice-buddy-toggle').classList.toggle('active', buddyEnabled);
       $('btn-voice-buddy-toggle').classList.toggle('primary', buddyEnabled);
     }
@@ -1557,6 +1466,62 @@ export const VoiceAI = (() => {
     if ($('btn-voice-route')) { $('btn-voice-route').textContent = brainMode === 'hybrid' ? 'Hybrid Fast' : 'Gemini Always'; $('btn-voice-route').classList.toggle('active', brainMode === 'hybrid'); }
     if ($('btn-voice-tts')) { $('btn-voice-tts').textContent = `Voice Replies: ${speakReplies ? 'ON' : 'OFF'}`; $('btn-voice-tts').classList.toggle('active', speakReplies); }
     if ($('voice-gemini-badge')) { $('voice-gemini-badge').textContent = hasKey ? (connectedModel ? `Connected • ${connectedModel}` : 'Key Saved') : 'Free Key Slot'; $('voice-gemini-badge').className = hasKey ? 'badge ok' : 'badge'; }
+    syncMiniOrbsState();
+  }
+
+  /**
+   * Dry-runs any AI-generated `sculta` actions through Js/wasm/sculta.wasm (~5 ms).
+   * Morphs the 3D Thinking Orb into the 'shaping' CAD lattice during validation/repair.
+   */
+  async function repairScultaActionsIfNeeded(actions, apiKey, userMessage) {
+    if (!Array.isArray(actions) || !actions.length || !apiKey) return actions;
+    const hasSculta = actions.some((a) => a && a.type === 'sculta' && a.script);
+    if (!hasSculta) return actions;
+
+    shapingNow = true;
+    VoiceBuddy3D.setState('shaping', { objId: STATE.selectedId });
+    VoiceChat3D.setState({ status: 'shaping', liveRole: 'ai', liveText: 'Shaping B-rep geometry…' }, { immediate: true });
+    updateVoiceUI();
+
+    const out = [];
+    try {
+      for (const a of actions) {
+        if (!a || a.type !== 'sculta' || !a.script) {
+          out.push(a);
+          continue;
+        }
+
+        const v1 = await validateScultaScript(a.script);
+        if (v1.ok) {
+          out.push(a);
+          continue;
+        }
+
+        try {
+          showLivePill('Shaping & repairing B-rep script…', 'shaping', 0);
+          const repairPrompt =
+            `Your Sculta-Pipe script for "${userMessage}" failed to compile.\n` +
+            `BROKEN SCRIPT:\n${a.script}\n` +
+            `COMPILER ERROR:\n${v1.error}\n` +
+            `Fix the script using ONLY valid syntax from SCULTA_SPEC and return JSON with the repaired "sculta" action.`;
+          const fixedRes = await callGeminiInteractive(repairPrompt, apiKey, []);
+          const fixedAct = (fixedRes.actions || []).find((x) => x && x.type === 'sculta' && x.script);
+          if (fixedAct) {
+            const v2 = await validateScultaScript(fixedAct.script);
+            if (v2.ok) {
+              out.push({ ...a, ...fixedAct });
+              continue;
+            }
+          }
+        } catch (_) {}
+
+        toast(`CAD script error: ${v1.error.slice(0, 100)}`, 'warn');
+      }
+    } finally {
+      shapingNow = false;
+      updateVoiceUI();
+    }
+    return out;
   }
 
   function stopCurrentRecognitionOnly() {
@@ -1569,13 +1534,13 @@ export const VoiceAI = (() => {
   }
 
   function endConversationSession(reasonMsg = 'Mic off — tap Voice anytime', { speakGoodbye = false } = {}) {
-    activeTurnToken++; conversationActive = false; consecutiveEmptyTurns = 0;
+    activeTurnToken++; conversationActive = false; consecutiveEmptyTurns = 0; shapingNow = false;
     clearInterval(idleTickInterval); idleTickInterval = null;
     stopCurrentRecognitionOnly();
     if (!speakGoodbye) cancelSpeechNow();
     VoiceBuddy3D.setState('idle');
     VoiceChat3D.setState({ status: 'idle' }, { immediate: true });
-    showLivePill(`✓ ${reasonMsg}`, 'ok', 2400);
+    showLivePill(`✓ ${reasonMsg}`, 'acting', 2400);
     updateVoiceUI();
   }
 
@@ -1583,12 +1548,12 @@ export const VoiceAI = (() => {
     clearInterval(idleTickInterval);
     idleTickInterval = setInterval(() => {
       if (!conversationActive && !listening) { clearInterval(idleTickInterval); idleTickInterval = null; return; }
-      if (processingAI || speakingNow || latestTranscript.trim()) return;
+      if (processingAI || speakingNow || shapingNow || latestTranscript.trim()) return;
       const remMs = idleDeadlineTs - performance.now();
       if (remMs <= 0) { endConversationSession(autoFollowUp ? 'Mic auto-off (60s silence)' : 'No speech — mic off'); return; }
       if (autoFollowUp && listening && consecutiveEmptyTurns === 0) {
         const remSec = Math.ceil(remMs / 1000);
-        if (remSec <= 55) showLivePill(`Listening… (${remSec}s) · say "off now" to stop`, 'rec', 0);
+        if (remSec <= 55) showLivePill(`Listening… (${remSec}s) · say "off now" to stop`, 'listening', 0);
       }
     }, 1000);
   }
@@ -1643,7 +1608,7 @@ export const VoiceAI = (() => {
         listening = true; updateVoiceUI();
         VoiceBuddy3D.setState('listening', { objId: STATE.selectedId });
         VoiceChat3D.setState({ status: 'listening', lastUser: lastCompletedUser, lastAi: lastCompletedAi, liveRole: 'user', liveText: isFollowUp ? 'Listening for follow-up…' : 'Listening…' }, { immediate: true });
-        showLivePill(autoFollowUp ? 'Listening… (say "off now" to stop)' : 'Listening… speak a command', 'rec', 0);
+        showLivePill(autoFollowUp ? 'Listening… (say "off now" to stop)' : 'Listening… speak a command', 'listening', 0);
       };
 
       r.onresult = (ev) => {
@@ -1653,8 +1618,9 @@ export const VoiceAI = (() => {
         const cleaned = combined.replace(/\s+/g, ' ').trim();
         if (!cleaned) return;
         gotAnySpeechThisTurn = true; consecutiveEmptyTurns = 0; latestTranscript = cleaned;
+        VoiceBuddy3D.setAudioLevel(0.75);
         idleDeadlineTs = performance.now() + (autoFollowUp ? IDLE_CONVO_TIMEOUT_MS : SINGLE_TURN_SILENCE_MS);
-        showLivePill(`"${cleaned}…"`, 'rec', 0);
+        showLivePill(`"${cleaned}…"`, 'listening', 0);
         VoiceChat3D.setState({ status: 'listening', liveRole: 'user', liveText: `${cleaned}…` }, { immediate: false });
         if (checkStopCommand(cleaned).isPureStop) { clearTimeout(pauseCommitTimer); pauseCommitTimer = setTimeout(() => commitCapturedSpeech(latestTranscript, myToken), 260); return; }
         if (hasFinal) { clearTimeout(pauseCommitTimer); pauseCommitTimer = setTimeout(() => commitCapturedSpeech(latestTranscript, myToken), 220); }
@@ -1663,6 +1629,7 @@ export const VoiceAI = (() => {
 
       r.onspeechend = () => {
         if (myToken !== activeTurnToken || turnCommitted) return;
+        VoiceBuddy3D.setAudioLevel(0);
         if (latestTranscript.trim()) { clearTimeout(pauseCommitTimer); pauseCommitTimer = setTimeout(() => commitCapturedSpeech(latestTranscript, myToken), 240); }
       };
 
@@ -1680,14 +1647,14 @@ export const VoiceAI = (() => {
 
       r.onend = () => {
         if (myToken !== activeTurnToken) return;
-        listening = false; recognition = null; clearTimeout(pauseCommitTimer);
+        listening = false; recognition = null; clearTimeout(pauseCommitTimer); VoiceBuddy3D.setAudioLevel(0);
         if (!turnCommitted && latestTranscript.trim()) { commitCapturedSpeech(latestTranscript, myToken); return; }
         updateVoiceUI();
         if (conversationActive && autoFollowUp && !processingAI && !speakingNow && isHost()) {
           if (!gotAnySpeechThisTurn) consecutiveEmptyTurns++; else consecutiveEmptyTurns = 0;
           if (consecutiveEmptyTurns >= MAX_EMPTY_FOLLOWUP_CYCLES) {
             endConversationSession('Paused (no speech) — tap here to resume');
-            showLivePill('🎙️ Mic paused — tap here to speak again', 'ai', 6000);
+            showLivePill('🎙️ Mic paused — tap here to speak again', 'idle', 6000);
             return;
           }
           const remMs = idleDeadlineTs - performance.now();
@@ -1737,12 +1704,19 @@ export const VoiceAI = (() => {
     if (shouldTryLocalFirst) {
       const localActions = parseLocalTranscript(effectiveText);
       if (localActions.length) {
+        const isScultaLocal = localActions.some((a) => a.type === 'sculta');
+        if (isScultaLocal) {
+          shapingNow = true;
+          VoiceBuddy3D.setState('shaping', { objId: STATE.selectedId });
+          updateVoiceUI();
+        }
         const chips = executeSpatialActions(localActions);
+        shapingNow = false;
         const summary = chips.join(' • ') || 'Done!';
         const ms = Math.max(1, Math.round(performance.now() - t0));
         recordTurnMemory(effectiveText, summary, localActions);
         pushChatBubble('bot', summary, { chips, model: 'Instant', ms });
-        showLivePill(`✓ ${summary}`, 'ok', shouldEndConvo ? 2200 : 1800);
+        showLivePill(`✓ ${summary}`, 'acting', shouldEndConvo ? 2200 : 1800);
         toast(summary, 'ok');
 
         VoiceBuddy3D.setState(speakReplies ? 'speaking' : 'idle', { objId: STATE.selectedId, actFlashMs: 1100 });
@@ -1752,13 +1726,13 @@ export const VoiceAI = (() => {
         lastCompletedUser = effectiveText; lastCompletedAi = summary;
         if (shouldEndConvo) endConversationSession('Done — mic off');
         else if (fromVoice && autoFollowUp && conversationActive) scheduleFollowUpTurn();
-        else { VoiceBuddy3D.setState('idle'); VoiceChat3D.setState({ status: 'idle' }, { immediate: true }); if (fromVoice) endConversationSession(summary); }
+        else { VoiceBuddy3D.setState('idle'); VoiceChat3D.setState({ status: 'idle' }, { immediate: true }); updateVoiceUI(); if (fromVoice) endConversationSession(summary); }
         return;
       }
     }
 
     if (apiKey) {
-      processingAI = true; updateVoiceUI(); showLivePill(`AI: "${effectiveText}"…`, 'ai', 0);
+      processingAI = true; updateVoiceUI(); showLivePill(`Thinking: "${effectiveText}"…`, 'thinking', 0);
       try {
         const res = await callGeminiInteractive(effectiveText, apiKey, geminiTurns);
         const verifiedActions = await repairScultaActionsIfNeeded(res.actions || [], apiKey, effectiveText);
@@ -1770,7 +1744,7 @@ export const VoiceAI = (() => {
 
         recordTurnMemory(effectiveText, replyText, verifiedActions);
         pushChatBubble('bot', replyText, { chips, model: res.model || 'Gemini', ms });
-        showLivePill(chips.length ? `✓ ${replyText}` : `✨ ${replyText}`, chips.length ? 'ok' : 'ai', shouldEndConvo ? 2600 : 2200);
+        showLivePill(chips.length ? `✓ ${replyText}` : `✨ ${replyText}`, chips.length ? 'acting' : 'speaking', shouldEndConvo ? 2600 : 2200);
         if (chips.length) toast(chips.join(' • '), 'ok');
 
         processingAI = false; updateVoiceUI();
@@ -1781,15 +1755,15 @@ export const VoiceAI = (() => {
         lastCompletedUser = effectiveText; lastCompletedAi = replyText;
         if (shouldEndConvo) endConversationSession('Conversation ended — mic off');
         else if (fromVoice && autoFollowUp && conversationActive) scheduleFollowUpTurn();
-        else { VoiceBuddy3D.setState('idle'); VoiceChat3D.setState({ status: 'idle' }, { immediate: true }); if (fromVoice) endConversationSession(replyText); }
+        else { VoiceBuddy3D.setState('idle'); VoiceChat3D.setState({ status: 'idle' }, { immediate: true }); updateVoiceUI(); if (fromVoice) endConversationSession(replyText); }
         return;
       } catch (err) {
-        processingAI = false; updateVoiceUI();
+        processingAI = false; shapingNow = false; updateVoiceUI();
         const errMsg = err?.message || 'Check your Gemini API key';
         pushChatBubble('bot', `Gemini error: ${errMsg}`, { model: 'Error' });
         VoiceBuddy3D.setState('idle');
         VoiceChat3D.setState({ status: 'idle', liveRole: 'ai', liveText: 'Gemini key error' }, { immediate: true });
-        showLivePill('Gemini error — tap Test Key', 'rec', 2600);
+        showLivePill('Gemini error — tap Test Key', 'idle', 2600);
         toast('Gemini AI: ' + errMsg, 'warn');
         if (shouldEndConvo) endConversationSession('Mic off');
         else if (fromVoice && autoFollowUp && conversationActive) scheduleFollowUpTurn();
@@ -1801,7 +1775,7 @@ export const VoiceAI = (() => {
     pushChatBubble('bot', hint, { model: 'Local' });
     VoiceBuddy3D.setState('idle');
     VoiceChat3D.setState({ status: 'idle', liveRole: 'ai', liveText: hint }, { immediate: true });
-    showLivePill('Didn’t catch that — try again or say "off now"', 'rec', 2400);
+    showLivePill('Didn’t catch that — try again or say "off now"', 'idle', 2400);
     if (shouldEndConvo) endConversationSession('Mic off');
     else if (fromVoice && autoFollowUp && conversationActive) scheduleFollowUpTurn();
   }
@@ -1809,14 +1783,14 @@ export const VoiceAI = (() => {
   async function testGeminiKey() {
     const apiKey = ($('inp-gemini-key')?.value || getSavedGeminiKey()).trim();
     if (!apiKey) { toast('Paste your free Gemini API key first', 'warn'); return; }
-    saveGeminiKey(apiKey); processingAI = true; updateVoiceUI(); showLivePill('Testing Gemini speed…', 'ai', 0);
+    saveGeminiKey(apiKey); processingAI = true; updateVoiceUI(); showLivePill('Testing Gemini speed…', 'thinking', 0);
     const t0 = performance.now();
     try {
       const res = await callGeminiInteractive('', apiKey, [], { testOnly: true });
       const ms = Math.round(performance.now() - t0);
       connectedModel = res.model || 'gemini-3.5-flash-lite';
       pushChatBubble('bot', `Connected to ${connectedModel} in ${ms}ms!`, { model: connectedModel, ms });
-      showLivePill(`✓ ${connectedModel} (${ms}ms)`, 'ok', 2500);
+      showLivePill(`✓ ${connectedModel} (${ms}ms)`, 'acting', 2500);
       toast(`Connected: ${connectedModel} (${ms}ms)!`, 'ok');
     } catch (err) {
       connectedModel = ''; setCachedModelId('');
@@ -1836,7 +1810,7 @@ export const VoiceAI = (() => {
     if (greetingEnabled) {
       const greet = GREETINGS[greetingIdx++ % GREETINGS.length];
       pushChatBubble('bot', greet, { model: fromGesture ? '👍 Gesture' : 'Greeting' });
-      showLivePill(`✨ ${greet}`, 'ai', 0);
+      showLivePill(greet, 'speaking', 0);
       VoiceChat3D.setState({ status: 'speaking', lastUser: lastCompletedUser, lastAi: lastCompletedAi, liveRole: 'ai', liveText: greet }, { immediate: true });
       await speakTextAsync(greet, { force: true, maxWaitMs: 1300 });
       if (!conversationActive || startToken !== activeTurnToken) return;
@@ -1860,10 +1834,12 @@ export const VoiceAI = (() => {
 
     if (!$('voice-live-pill')) {
       livePill = document.createElement('div'); livePill.id = 'voice-live-pill'; livePill.className = 'host-only';
-      livePill.innerHTML = '<span id="voice-live-dot"></span><span id="voice-live-text">Listening…</span>';
+      livePill.innerHTML = '<canvas id="voice-pill-orb" style="flex-shrink:0;"></canvas><span id="voice-live-text">Listening…</span>';
       livePill.addEventListener('beforexrselect', (e) => e.preventDefault());
       livePill.addEventListener('click', () => { if (listening || conversationActive || speakingNow) stopListening(); else startListening({ fromGesture: false }); });
-      $('app-root')?.appendChild(livePill); livePillDot = $('voice-live-dot'); livePillText = $('voice-live-text');
+      $('app-root')?.appendChild(livePill);
+      livePillText = $('voice-live-text');
+      pillMiniOrb = createMiniOrb2D($('voice-pill-orb'), { size: 22 });
     }
 
     const hudRight = document.querySelector('.hud-right');
@@ -1888,9 +1864,15 @@ export const VoiceAI = (() => {
     if (mountHost && !$('card-voice-ai')) {
       const card = document.createElement('div'); card.id = 'card-voice-ai'; card.className = 'card';
       card.innerHTML = `
-        <div class="card-t"><span>Interactive Host Voice AI</span><span id="badge-voice-state" class="badge cyan">Fast Local Mode</span></div>
+        <div class="card-t">
+          <span style="display:inline-flex;align-items:center;gap:7px;">
+            <canvas id="voice-mini-orb" style="flex-shrink:0;"></canvas>
+            <span>Spatial Thinking Orb AI</span>
+          </span>
+          <span id="badge-voice-state" class="badge cyan">Fast Local Mode</span>
+        </div>
         <div class="row">
-          <button id="btn-voice-buddy-toggle" class="btn sm primary active" style="flex:1;" type="button">3D AI Buddy: ON</button>
+          <button id="btn-voice-buddy-toggle" class="btn sm primary active" style="flex:1;" type="button">3D AI Orb: ON</button>
           <button id="btn-voice-3dchat-toggle" class="btn sm" type="button">3D Chat: OFF</button>
           <button id="btn-voice-tts" class="btn sm active" type="button">Voice Replies: ON</button>
         </div>
@@ -1929,10 +1911,11 @@ export const VoiceAI = (() => {
       `;
       mountHost.appendChild(card);
       chatLogEl = $('ai-chat-log'); btnPanelListen = $('btn-voice-panel-listen'); badgeVoiceState = $('badge-voice-state');
+      headerMiniOrb = createMiniOrb2D($('voice-mini-orb'), { size: 22 });
 
       bind('btn-voice-buddy-toggle', 'click', () => {
         buddyEnabled = !buddyEnabled; VoiceBuddy3D.setEnabled(buddyEnabled); savePrefs(); updateVoiceUI();
-        toast(buddyEnabled ? '3D AI Buddy ON' : '3D AI Buddy OFF', 'ok');
+        toast(buddyEnabled ? '3D AI Orb ON' : '3D AI Orb OFF', 'ok');
       });
       bind('btn-voice-3dchat-toggle', 'click', () => { chat3DEnabled = !chat3DEnabled; VoiceChat3D.setHostVisible(chat3DEnabled); savePrefs(); updateVoiceUI(); });
       bind('btn-voice-greeting', 'click', () => { greetingEnabled = !greetingEnabled; savePrefs(); updateVoiceUI(); });
