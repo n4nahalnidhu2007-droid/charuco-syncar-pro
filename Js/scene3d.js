@@ -6,7 +6,8 @@ import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import {
   $, clamp, wrapDeg, uidGen, toast, escapeHtml,
-  MAX_OBJECTS, STATE, isHost, canUseVR, isARTrackingMode, getSelectedObj, hooks
+  MAX_OBJECTS, MAX_SPATIAL_PINS, STATE, isHost, canUseVR, isARTrackingMode,
+  getSelectedObj, getWorkspaceBounds, hooks
 } from './state.js';
 import { masterBoardCanvas } from './charuco.js';
 import { DepthOcclusion } from './depth_occlusion.js';
@@ -112,6 +113,37 @@ anchorGroup.add(alignmentGroup);
 export const anchorDotsGroup = new THREE.Group();
 anchorGroup.add(anchorDotsGroup);
 
+// 4m × 4m Room Coordinate Grid (anchored to ChArUco Y=0 plane)
+export const roomGridGroup = new THREE.Group();
+roomGridGroup.visible = false;
+anchorGroup.add(roomGridGroup);
+
+(function buildRoomCoordinateGrid() {
+  const noRay = () => {};
+  const grid = new THREE.GridHelper(4.0, 20, 0x38bdf8, 0x1e3a5f);
+  grid.position.y = 0.0008;
+  grid.material.transparent = true;
+  grid.material.opacity = 0.42;
+  grid.raycast = noRay;
+  roomGridGroup.add(grid);
+
+  const ringMat1 = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false });
+  const ring1m = new THREE.Mesh(new THREE.RingGeometry(0.992, 1.006, 64).rotateX(-Math.PI / 2), ringMat1);
+  ring1m.position.y = 0.001;
+  ring1m.raycast = noRay;
+  roomGridGroup.add(ring1m);
+
+  const ringMat2 = new THREE.MeshBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false });
+  const ring2m = new THREE.Mesh(new THREE.RingGeometry(1.992, 2.008, 72).rotateX(-Math.PI / 2), ringMat2);
+  ring2m.position.y = 0.001;
+  ring2m.raycast = noRay;
+  roomGridGroup.add(ring2m);
+})();
+
+// 3D Spatial Pins Group (named luminous landmarks)
+export const spatialPinsGroup = new THREE.Group();
+anchorGroup.add(spatialPinsGroup);
+
 export const selectionRing = new THREE.Mesh(
   new THREE.RingGeometry(0.036, 0.042, 40),
   new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
@@ -143,6 +175,224 @@ export const handJointMeshes = Array.from({ length: 21 }, () => {
   handOcclGroup.add(m);
   return m;
 });
+
+/* =========================================================================
+   3D SPATIAL PINS & WORKSPACE SCOPE (BOARD vs. ROOM 4m)
+   ========================================================================= */
+const pinRuntimes = new Map();
+let pinListEl = null;
+
+function makePinLabelSprite(name, px, pz, colorHex = '#38bdf8') {
+  const cv = document.createElement('canvas');
+  cv.width = 256;
+  cv.height = 72;
+  const c = cv.getContext('2d');
+  c.clearRect(0, 0, 256, 72);
+
+  c.fillStyle = 'rgba(18, 22, 30, 0.88)';
+  c.beginPath();
+  c.roundRect(6, 6, 244, 60, 22);
+  c.fill();
+  c.strokeStyle = colorHex;
+  c.lineWidth = 3;
+  c.stroke();
+
+  c.fillStyle = '#f8fafc';
+  c.font = '700 21px Inter, sans-serif';
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.fillText(String(name || 'Pin').slice(0, 16), 128, 28);
+
+  const coordTxt = `${Math.round(px / 10)}cm, ${Math.round(pz / 10)}cm`;
+  c.fillStyle = '#94a3b8';
+  c.font = '600 13px "JetBrains Mono", monospace';
+  c.fillText(coordTxt, 128, 50);
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true });
+  const sp = new THREE.Sprite(mat);
+  sp.scale.set(0.076, 0.021, 1);
+  sp.position.y = 0.058;
+  sp.raycast = () => {};
+  return sp;
+}
+
+export function reconcileSpatialPins() {
+  const ids = new Set((STATE.spatialPins || []).map((p) => p.id));
+  for (const [id, grp] of pinRuntimes.entries()) {
+    if (!ids.has(id)) {
+      spatialPinsGroup.remove(grp);
+      dispose3D(grp);
+      pinRuntimes.delete(id);
+    }
+  }
+  for (const p of (STATE.spatialPins || [])) {
+    const sig = `${p.name}|${p.color}|${Math.round(p.px / 10)}|${Math.round(p.pz / 10)}`;
+    let grp = pinRuntimes.get(p.id);
+    if (!grp || grp.userData.sig !== sig) {
+      if (grp) {
+        spatialPinsGroup.remove(grp);
+        dispose3D(grp);
+      }
+      grp = new THREE.Group();
+      grp.userData.sig = sig;
+      const col = new THREE.Color(p.color || '#38bdf8');
+      const noRay = () => {};
+
+      const stem = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.0014, 0.0014, 0.038, 8),
+        new THREE.MeshBasicMaterial({ color: col })
+      );
+      stem.position.y = 0.019;
+      stem.raycast = noRay;
+
+      const head = new THREE.Mesh(
+        new THREE.SphereGeometry(0.0058, 14, 12),
+        new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.55, roughness: 0.22 })
+      );
+      head.position.y = 0.04;
+      head.raycast = noRay;
+
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.006, 0.010, 24).rotateX(-Math.PI / 2),
+        new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide, transparent: true, opacity: 0.78 })
+      );
+      ring.position.y = 0.0014;
+      ring.raycast = noRay;
+
+      grp.add(stem, head, ring, makePinLabelSprite(p.name, p.px || 0, p.pz || 0, p.color || '#38bdf8'));
+      spatialPinsGroup.add(grp);
+      pinRuntimes.set(p.id, grp);
+    }
+    grp.position.set((p.px || 0) * 0.001, (p.py || 0) * 0.001, (p.pz || 0) * 0.001);
+  }
+  renderPinListUI();
+}
+
+export function findSpatialPin(query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q || !STATE.spatialPins.length) return null;
+  return STATE.spatialPins.find((p) => (p.name || '').toLowerCase() === q)
+    || STATE.spatialPins.find((p) => (p.name || '').toLowerCase().includes(q) || q.includes((p.name || '').toLowerCase()))
+    || null;
+}
+
+export function addSpatialPin({ name = '', px = 0, py = 0, pz = 0, color = '#38bdf8' } = {}, silent = false) {
+  if (!isHost() && !silent) return null;
+  if (STATE.spatialPins.length >= MAX_SPATIAL_PINS) {
+    toast(`Max ${MAX_SPATIAL_PINS} spatial pins reached`, 'warn');
+    return null;
+  }
+  const b = getWorkspaceBounds();
+  const pin = {
+    id: uidGen('pin'),
+    name: (String(name || '').trim() || `Pin ${STATE.spatialPins.length + 1}`).slice(0, 18),
+    px: clamp(Math.round(px), b.minX, b.maxX),
+    py: clamp(Math.round(py), b.minY, b.maxY),
+    pz: clamp(Math.round(pz), b.minZ, b.maxZ),
+    color
+  };
+  STATE.spatialPins.push(pin);
+  reconcileSpatialPins();
+  if (!silent) {
+    hooks.syncRoomState();
+    toast(`Dropped 3D Pin: ${pin.name}`, 'ok');
+  }
+  return pin;
+}
+
+export function deleteSpatialPin(id) {
+  if (!isHost()) return;
+  const idx = STATE.spatialPins.findIndex((p) => p.id === id);
+  if (idx === -1) return;
+  STATE.spatialPins.splice(idx, 1);
+  reconcileSpatialPins();
+  hooks.syncRoomState();
+}
+
+export function clearSpatialPins(silent = false) {
+  if (!isHost() && !silent) return;
+  STATE.spatialPins = [];
+  reconcileSpatialPins();
+  if (!silent) {
+    hooks.syncRoomState();
+    toast('Cleared all spatial pins', 'info');
+  }
+}
+
+export function updateRoomScopeUI() {
+  const isRoom = STATE.workspaceScope === 'room';
+  $('btn-scope-board')?.classList.toggle('active', !isRoom);
+  $('btn-scope-room')?.classList.toggle('active', isRoom);
+  const bGrid = $('btn-room-grid');
+  if (bGrid) {
+    bGrid.textContent = STATE.roomGridOn ? 'Room Grid: ON' : 'Room Grid: OFF';
+    bGrid.classList.toggle('active', STATE.roomGridOn);
+  }
+  const bPin = $('btn-pin-drop');
+  if (bPin) {
+    bPin.textContent = STATE.pinDropMode ? 'Tap Floor/Board…' : '+ Drop Pin';
+    bPin.classList.toggle('active', STATE.pinDropMode);
+    bPin.classList.toggle('primary', STATE.pinDropMode);
+  }
+  if ($('badge-workspace-scope')) {
+    $('badge-workspace-scope').textContent = isRoom ? 'Room (4m)' : 'Board';
+    $('badge-workspace-scope').className = isRoom ? 'badge cyan' : 'badge';
+  }
+}
+
+export function setWorkspaceScope(scope, silent = false) {
+  const next = scope === 'room' ? 'room' : 'board';
+  STATE.workspaceScope = next;
+  if (next === 'room' && !STATE.roomGridOn) {
+    STATE.roomGridOn = true;
+  }
+  syncSlidersFromSelected();
+  updateVisibilityGate();
+  updateRoomScopeUI();
+  if (!silent) {
+    hooks.syncRoomState();
+    toast(next === 'room' ? 'Room Scale Unlocked (±3m X/Z, 2m Y)' : 'Board Workbench Bounds Active', 'ok');
+  }
+}
+
+export function setRoomGridVisible(on, silent = false) {
+  STATE.roomGridOn = Boolean(on);
+  updateVisibilityGate();
+  updateRoomScopeUI();
+  if (!silent) hooks.syncRoomState();
+}
+
+export function setPinDropMode(on) {
+  if (!isHost()) return;
+  STATE.pinDropMode = Boolean(on);
+  updateRoomScopeUI();
+  if (STATE.pinDropMode) toast('Tap anywhere on the board or floor grid to drop a 3D Pin', 'info');
+}
+
+function renderPinListUI() {
+  if (!pinListEl) pinListEl = $('pin-list');
+  if (!pinListEl) return;
+  if ($('pin-count')) $('pin-count').textContent = `${STATE.spatialPins.length} / ${MAX_SPATIAL_PINS}`;
+  if (!STATE.spatialPins.length) {
+    pinListEl.innerHTML = '<div class="muted">No 3D spatial pins yet.</div>';
+    return;
+  }
+  pinListEl.innerHTML = STATE.spatialPins.map((p) => `
+    <div class="obj-item">
+      <span class="obj-name">
+        <span class="dot" style="color:${p.color};box-shadow:0 0 8px ${p.color};"></span>
+        <b>${escapeHtml(p.name)}</b>
+        <span class="mono muted" style="font-size:10px;">(${Math.round(p.px / 10)}, ${Math.round(p.pz / 10)} cm)</span>
+      </span>
+      <button class="btn sm danger host-only" data-del-pin="${p.id}" style="padding:3px 7px;font-size:10px;">✕</button>
+    </div>
+  `).join('');
+  pinListEl.querySelectorAll('[data-del-pin]').forEach((b) => {
+    b.addEventListener('click', () => deleteSpatialPin(b.dataset.delPin));
+  });
+}
 
 /* =========================================================================
    20-STEP CROSS-DEVICE UNDO & RESET ALL SCENE CONTROLS
@@ -221,6 +471,52 @@ function updateUndoButtonsUI() {
     b.disabled = !hasUndo;
     b.style.opacity = hasUndo ? '1' : '0.45';
   });
+}
+
+function mountRoomPinsCard() {
+  const pane = $('pane-objects');
+  if (!pane || $('card-room-pins')) return;
+  const card = document.createElement('div');
+  card.id = 'card-room-pins';
+  card.className = 'card host-only';
+  card.innerHTML = `
+    <div class="card-t">
+      <span>Room Workspace &amp; 3D Pins</span>
+      <span id="badge-workspace-scope" class="badge">Board</span>
+    </div>
+    <div class="row">
+      <button id="btn-scope-board" class="btn sm active" type="button">Board</button>
+      <button id="btn-scope-room" class="btn sm" type="button">Room (4m)</button>
+      <button id="btn-room-grid" class="btn sm" style="flex:1;" type="button">Room Grid: OFF</button>
+    </div>
+    <div class="row">
+      <input id="inp-pin-name" class="inp" style="flex:1;min-width:105px;" placeholder="Pin name (e.g. Desk, Shelf)..." />
+      <button id="btn-pin-drop" class="btn sm" type="button">+ Drop Pin</button>
+      <button id="btn-pin-here" class="btn sm emerald" type="button">+ At Obj</button>
+      <button id="btn-pin-clear" class="btn sm danger" type="button">Clear</button>
+    </div>
+    <div class="row" style="justify-content:space-between;font-size:10.5px;color:var(--muted);">
+      <span>Named 3D Landmarks</span>
+      <span id="pin-count" class="mono">0 / ${MAX_SPATIAL_PINS}</span>
+    </div>
+    <div id="pin-list" class="obj-list" style="max-height:112px;"></div>
+  `;
+  pane.appendChild(card);
+
+  $('btn-scope-board')?.addEventListener('click', () => setWorkspaceScope('board'));
+  $('btn-scope-room')?.addEventListener('click', () => setWorkspaceScope('room'));
+  $('btn-room-grid')?.addEventListener('click', () => setRoomGridVisible(!STATE.roomGridOn));
+  $('btn-pin-drop')?.addEventListener('click', () => setPinDropMode(!STATE.pinDropMode));
+  $('btn-pin-here')?.addEventListener('click', () => {
+    const sel = getSelectedObj();
+    const name = ($('inp-pin-name')?.value || '').trim();
+    if ($('inp-pin-name')) $('inp-pin-name').value = '';
+    addSpatialPin({ name, px: sel?.px || 0, py: 0, pz: sel?.pz || 0, color: '#34d399' });
+  });
+  $('btn-pin-clear')?.addEventListener('click', () => clearSpatialPins());
+
+  updateRoomScopeUI();
+  renderPinListUI();
 }
 
 function mountUpgrade4TouchUI() {
@@ -317,6 +613,7 @@ function mountUpgrade4TouchUI() {
     btnArUndo?.addEventListener('click', undoSceneAction);
   }
 
+  mountRoomPinsCard();
   updateUndoButtonsUI();
 }
 mountUpgrade4TouchUI();
@@ -684,6 +981,11 @@ export function renderObjList() {
 }
 
 export function syncSlidersFromSelected() {
+  const b = getWorkspaceBounds();
+  if ($('sl-px')) { $('sl-px').min = b.minX; $('sl-px').max = b.maxX; }
+  if ($('sl-py')) { $('sl-py').min = b.minY; $('sl-py').max = b.maxY; }
+  if ($('sl-pz')) { $('sl-pz').min = b.minZ; $('sl-pz').max = b.maxZ; }
+
   const sel = getSelectedObj();
   if (btnExportStep) {
     btnExportStep.style.display = (sel && sel.kind === 'sculta') ? 'inline-flex' : 'none';
@@ -768,7 +1070,7 @@ export async function launchAppleQuickLookUSDZ() {
 }
 
 /* =========================================================================
-   CAMERA-RELATIVE 3D ROTATION, BOARD-PLANE SLIDING & TAP RAYCAST SELECTION
+   CAMERA-RELATIVE 3D ROTATION, BOARD/ROOM SLIDING & TAP RAYCAST SELECTION
    ========================================================================= */
 const _tmpQ = new THREE.Quaternion();
 const _qYaw = new THREE.Quaternion();
@@ -784,6 +1086,10 @@ const _anchorWorldPos = new THREE.Vector3();
 const _invAnchorQ = new THREE.Quaternion();
 const _pickRay = new THREE.Raycaster();
 const _pickNdc = new THREE.Vector2();
+const _boardPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const _anchorUpW = new THREE.Vector3();
+const _hitWorld = new THREE.Vector3();
+const _hitLocal = new THREE.Vector3();
 
 function getActiveRenderCamera() {
   if (renderer.xr.isPresenting) {
@@ -869,10 +1175,41 @@ export function moveObjectCameraRelativeXZ(sel, dxPx, dyPx) {
   _camFwd.normalize();
 
   const distM = _camWorldPos.distanceTo(_anchorWorldPos);
-  const mmPerPx = clamp(distM * 1.15, 0.38, 1.35);
+  const mmPerPx = clamp(distM * 1.15, 0.38, STATE.workspaceScope === 'room' ? 3.5 : 1.35);
+  const b = getWorkspaceBounds();
 
-  sel.px = clamp(Math.round((sel.px || 0) + (_camRight.x * dxPx - _camFwd.x * dyPx) * mmPerPx), -150, 150);
-  sel.pz = clamp(Math.round((sel.pz || 0) + (_camRight.z * dxPx - _camFwd.z * dyPx) * mmPerPx), -120, 120);
+  sel.px = clamp(Math.round((sel.px || 0) + (_camRight.x * dxPx - _camFwd.x * dyPx) * mmPerPx), b.minX, b.maxX);
+  sel.pz = clamp(Math.round((sel.pz || 0) + (_camRight.z * dxPx - _camFwd.z * dyPx) * mmPerPx), b.minZ, b.maxZ);
+}
+
+function tryDropPinAtClientXY(clientX, clientY) {
+  if (!isHost() || !anchorGroup.visible) return false;
+  const activeCam = getActiveRenderCamera();
+  activeCam.updateMatrixWorld(true);
+  anchorGroup.updateMatrixWorld(true);
+
+  const rect = glCanvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return false;
+  _pickNdc.set(
+    ((clientX - rect.left) / rect.width) * 2 - 1,
+    -((clientY - rect.top) / rect.height) * 2 + 1
+  );
+  _pickRay.setFromCamera(_pickNdc, activeCam);
+
+  anchorGroup.getWorldPosition(_anchorWorldPos);
+  anchorGroup.getWorldQuaternion(_camWorldQ);
+  _anchorUpW.set(0, 1, 0).applyQuaternion(_camWorldQ).normalize();
+  _boardPlane.setFromNormalAndCoplanarPoint(_anchorUpW, _anchorWorldPos);
+
+  if (!_pickRay.ray.intersectPlane(_boardPlane, _hitWorld)) return false;
+  _hitLocal.copy(_hitWorld);
+  anchorGroup.worldToLocal(_hitLocal);
+
+  const name = ($('inp-pin-name')?.value || '').trim();
+  if ($('inp-pin-name')) $('inp-pin-name').value = '';
+  addSpatialPin({ name, px: _hitLocal.x * 1000, py: 0, pz: _hitLocal.z * 1000, color: '#38bdf8' });
+  setPinDropMode(false);
+  return true;
 }
 
 function trySelectObjectAtClientXY(clientX, clientY) {
@@ -1124,6 +1461,8 @@ export function updateVisibilityGate() {
   }
   alignmentGroup.visible = STATE.overlayOn && STATE.mode !== 'vr';
   anchorDotsGroup.visible = STATE.overlayOn && STATE.mode !== 'vr' && anchorGroup.visible;
+  roomGridGroup.visible = Boolean(STATE.roomGridOn && anchorGroup.visible && STATE.mode !== 'vr');
+  spatialPinsGroup.visible = Boolean(anchorGroup.visible && STATE.mode !== 'vr');
   selectionRing.visible = STATE.overlayOn && STATE.mode !== 'vr' && isHost() && STATE.objects.length > 0;
   updateEditHintPill();
 }
@@ -1457,7 +1796,8 @@ function releaseEditPointer(e) {
     const tx = e.clientX, ty = e.clientY;
     tapStart = null;
     if (isQuickTap && !(STATE.mode === 'xr' && STATE.xrPlacing)) {
-      trySelectObjectAtClientXY(tx, ty);
+      if (STATE.pinDropMode) tryDropPinAtClientXY(tx, ty);
+      else trySelectObjectAtClientXY(tx, ty);
     }
   }
 
