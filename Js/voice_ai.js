@@ -9,7 +9,8 @@ import {
   parseText3D, addSceneObject, reconcileSceneObjects,
   renderObjList, syncSlidersFromSelected,
   pushUndoSnapshot, undoSceneAction, resetAllSceneObjects,
-  bakeAutoSpinIfNeeded, localBlobCache, isIOSSpatialActive, exportSelectedObjectSTL
+  bakeAutoSpinIfNeeded, localBlobCache, isIOSSpatialActive,
+  exportSelectedObjectSTL, exportSelectedObjectCAD
 } from './scene3d.js';
 import { SpatialOS, toggleARScreen } from './spatial_ai.js';
 import { DepthOcclusion } from './depth_occlusion.js';
@@ -32,6 +33,9 @@ const IDLE_CONVO_TIMEOUT_MS = 60000;
 const SINGLE_TURN_SILENCE_MS = 7000;
 const MIN_MIC_START_GAP_MS = 280;
 const MAX_EMPTY_FOLLOWUP_CYCLES = 3;
+
+const SCULTA_TEST_FLANGE_SCRIPT =
+  'cyl(r=32, h=8) | cut(cyl(r=12, h=14)) | cut(cyl(r=3.5, h=14) @ [22,0,0]) | cut(cyl(r=3.5, h=14) @ [-22,0,0]) | cut(cyl(r=3.5, h=14) @ [0,0,22]) | cut(cyl(r=3.5, h=14) @ [0,0,-22])';
 
 const GREETINGS = [
   'SpatialSync AI ready. How can I help?',
@@ -153,7 +157,6 @@ const VoiceBuddy3D = (() => {
   const eyeMat   = new THREE.MeshBasicMaterial({ color: 0xecfeff });
   const waveMat  = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false });
 
-  // Main floating body + glowing energy core
   const body = new THREE.Mesh(new THREE.SphereGeometry(0.014, 20, 16), shellMat);
   body.castShadow = true;
   body.raycast = noRay;
@@ -163,7 +166,6 @@ const VoiceBuddy3D = (() => {
   core.raycast = noRay;
   root.add(core);
 
-  // Expressive front visor + 2 glowing eyes
   const visor = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.0065, 0.004), new THREE.MeshStandardMaterial({ color: 0x020617, roughness: 0.1, metalness: 0.9 }));
   visor.position.set(0, 0.001, 0.012);
   visor.raycast = noRay;
@@ -174,7 +176,6 @@ const VoiceBuddy3D = (() => {
   const eyeR = new THREE.Mesh(eyeGeo, eyeMat); eyeR.position.set( 0.0042, 0.0012, 0.0142); eyeR.raycast = noRay;
   root.add(eyeL, eyeR);
 
-  // Two counter-rotating gyroscopic orbital rings
   const ring1 = new THREE.Mesh(new THREE.TorusGeometry(0.021, 0.0014, 10, 32), ringMat);
   ring1.rotation.x = Math.PI * 0.42;
   ring1.raycast = noRay;
@@ -185,13 +186,12 @@ const VoiceBuddy3D = (() => {
   ring2.raycast = noRay;
   root.add(ring2);
 
-  // Voice waveform / action pulse halo
   const waveHalo = new THREE.Mesh(new THREE.RingGeometry(0.024, 0.029, 32).rotateX(-Math.PI / 2), waveMat);
   waveHalo.raycast = noRay;
   root.add(waveHalo);
 
   let enabled = true;
-  let status = 'idle'; // 'idle' | 'listening' | 'thinking' | 'speaking' | 'acting'
+  let status = 'idle';
   let targetObjId = null;
   let actionFlashUntil = 0;
   let wakeUntil = 0;
@@ -242,14 +242,12 @@ const VoiceBuddy3D = (() => {
     const effState = now < actionFlashUntil ? 'acting' : status;
     flightPhase += dt * (effState === 'thinking' ? 3.2 : effState === 'speaking' ? 2.4 : 1.35);
 
-    // Smooth color transition by AI state
     _colTarget.setHex(STATE_COLORS[effState] || 0x22d3ee);
     coreMat.color.lerp(_colTarget, 0.14);
     coreMat.emissive.lerp(_colTarget, 0.14);
     ringMat.emissive.lerp(_colTarget, 0.14);
     waveMat.color.lerp(_colTarget, 0.14);
 
-    // Compute safe elevated flight target (9–16 cm above board)
     const rt = (targetObjId && objectRuntimes.get(targetObjId)) || (STATE.selectedId && objectRuntimes.get(STATE.selectedId)) || null;
     if (effState === 'acting' && rt) {
       _tPos.set(rt.pivot.position.x, clamp(rt.pivot.position.y + 0.105, 0.095, 0.175), rt.pivot.position.z);
@@ -263,7 +261,6 @@ const VoiceBuddy3D = (() => {
       const bz = rt ? clamp(rt.pivot.position.z + 0.03, -0.10, 0.10) : 0.03;
       _tPos.set(bx, 0.125 + Math.sin(flightPhase * 2.8) * 0.014, bz);
     } else {
-      // Calm figure-8 hover while listening
       _tPos.set(
         0.075 + Math.sin(flightPhase * 0.85) * 0.032,
         0.125 + Math.sin(flightPhase * 1.7) * 0.010,
@@ -274,7 +271,6 @@ const VoiceBuddy3D = (() => {
     const posLerp = 1 - Math.exp(-(effState === 'acting' ? 7.5 : 4.2) * dt);
     root.position.lerp(_tPos, posLerp);
 
-    // Face the active camera smoothly (yaw-only so Buddy stays upright)
     const activeCam = getActiveCam();
     if (activeCam) {
       activeCam.getWorldPosition(_camW);
@@ -287,13 +283,11 @@ const VoiceBuddy3D = (() => {
       root.rotation.y += dYaw * clamp(dt * 6, 0.08, 0.3);
     }
 
-    // Expressive tilt & nod
     const tiltZ = effState === 'thinking' ? Math.sin(flightPhase) * 0.22 : Math.sin(flightPhase * 0.7) * 0.08;
     const pitchX = now < wakeUntil ? Math.sin(flightPhase * 6) * 0.24 : (effState === 'acting' ? 0.28 : 0.05);
     root.rotation.z += (tiltZ - root.rotation.z) * 0.15;
     root.rotation.x += (pitchX - root.rotation.x) * 0.15;
 
-    // Spin orbital rings & pulse voice/action halo
     const spinMult = effState === 'thinking' ? 3.8 : effState === 'acting' ? 4.5 : effState === 'speaking' ? 2.2 : 1.0;
     ring1.rotation.z += dt * 1.8 * spinMult;
     ring2.rotation.x -= dt * 1.4 * spinMult;
@@ -313,7 +307,6 @@ const VoiceBuddy3D = (() => {
       waveHalo.visible = false;
     }
 
-    // Blink eyes naturally every ~4s
     const blink = (now % 4200) < 110;
     eyeL.scale.y = blink ? 0.15 : 1.0;
     eyeR.scale.y = blink ? 0.15 : 1.0;
@@ -331,6 +324,7 @@ const VoiceBuddy3D = (() => {
     getTargetObjId: () => targetObjId
   };
 })();
+
 /* =========================================================================
    CAMERA-RELATIVE BOARD HELPERS, SMART TARGETING & FAST LOCAL PARSER
    ========================================================================= */
@@ -537,7 +531,19 @@ function parseSingleLocalClause(rawClause) {
   }
 
   if (/\b(undo|go back|revert|take that back|undo last)\b/.test(core)) return { type: 'undo' };
+  if (/\b(export step|download step|save step|step file)\b/.test(core)) return { type: 'export_cad', format: 'step' };
+  if (/\b(export 3mf|download 3mf|save 3mf|3mf file)\b/.test(core)) return { type: 'export_cad', format: '3mf' };
   if (/\b(export stl|download stl|save stl|3d print|print file)\b/.test(core)) return { type: 'export_stl' };
+  if (/\b(sculta flange|test sculta|build flange|mounting flange)\b/.test(core)) {
+    return {
+      type: 'sculta',
+      name: 'Sculta Flange',
+      color: '#38bdf8',
+      mat: 'metal',
+      script: SCULTA_TEST_FLANGE_SCRIPT,
+      slot: extractPlacementSlot(core)
+    };
+  }
   if (/\b(reset all|tidy all|clean up|reset scene|reset everything)\b/.test(core)) return { type: 'reset_all' };
   if (/\b(reset object|reset selected|reset position|reset it|reset)\b/.test(core) && !/\bpanel\b/.test(core)) return { type: 'reset_obj', target: inlineTarget };
 
@@ -790,6 +796,30 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
       summaries.push('Exporting STL (1:1 mm)');
       continue;
     }
+    if (a.type === 'export_cad') {
+      const fmt = String(a.format || 'step').toLowerCase();
+      exportSelectedObjectCAD(fmt);
+      summaries.push(`Exporting ${fmt.toUpperCase()} (1:1 mm)`);
+      continue;
+    }
+    if (a.type === 'sculta') {
+      const coords = computePlacementSlotCoords(a.slot);
+      const script = String(a.script || '').trim() || SCULTA_TEST_FLANGE_SCRIPT;
+      const overrides = {
+        kind: 'sculta',
+        modelId: 'sculta_brep',
+        name: (a.name || 'Sculta CAD').slice(0, 22),
+        color: a.color || '#38bdf8',
+        sc: clamp(Number(a.sc) || 1.0, 0.3, 2.5),
+        wf: Boolean(a.wf),
+        spin: false,
+        spec: { script, mat: a.mat || 'metal', color: a.color || '#38bdf8', unitScale: 0.001 }
+      };
+      if (coords) { overrides.px = coords.px; overrides.pz = coords.pz; }
+      addSceneObject(overrides, false);
+      summaries.push(`Built B-rep: ${overrides.name}`);
+      continue;
+    }
     if (a.type === 'cad') {
       const coords = computePlacementSlotCoords(a.slot);
       const overrides = {
@@ -1036,8 +1066,9 @@ Action types:
 - select: {"type":"select","target":"Gyro-Core"} or {"type":"select_cycle","dir":1}
 - move: {"type":"move","target":"optional name","rightMm":40,"fwdMm":0,"upMm":0} OR {"type":"move","target":"optional","slot":"left|right|front|back|center"}
 - delete: {"type":"delete","target":"optional name (omit to delete selected)"} OR {"type":"clear_all"}
-- build CAD part (functional parts with holes/slots/cutouts in mm): {"type":"cad","name":"Phone Stand","color":"#38bdf8","mat":"matte|metal|glass","slot":"auto|center|left|right","ops":[{"op":"base","shape":"box|cylinder|sphere|cone|wedge","size":[w,h,d],"pos":[x,y,z],"rot":[rx,ry,rz]},{"op":"add|cut|intersect","shape":"...","size":[w,h,d],"pos":[x,y,z],"rot":[rx,ry,rz]}]}
-- export STL for 3D printing: {"type":"export_stl"}
+- build precision B-rep CAD part (PREFERRED for mechanical parts, flanges, brackets, enclosures, mounts, beveled parts in mm): {"type":"sculta","name":"Mounting Flange","color":"#38bdf8","mat":"metal|matte|glass","slot":"auto|center|left|right","script":"cyl(r=32, h=8) | cut(cyl(r=12, h=14)) | cut(cyl(r=3.5, h=14) @ [22,0,0])"}
+- build simple CSG CAD part (fallback ops in mm): {"type":"cad","name":"Phone Stand","color":"#38bdf8","mat":"matte|metal|glass","slot":"auto|center|left|right","ops":[{"op":"base","shape":"box|cylinder|sphere|cone|wedge","size":[w,h,d],"pos":[x,y,z],"rot":[rx,ry,rz]},{"op":"add|cut|intersect","shape":"...","size":[w,h,d],"pos":[x,y,z],"rot":[rx,ry,rz]}]}
+- export CAD / 3D print: {"type":"export_cad","format":"step|3mf|stl"} or {"type":"export_stl"}
 - object: move_center, scale(mode:"mult|abs",value,target), rotate(rx,ry,rz,target), spin(value,target), explode(value:0|1,target), wireframe(value,target), color(hex,word,target), visibility(value,target), duplicate(target), undo, reset_obj(target), reset_all
 - app: panel(action:"open|close|recenter|next|prev|keyboard"), mode(value:"sim|ar|vr|xr"), sim_drag(value:"orbit|edit"), tool(name:"gestures|ai_depth|flip_cam|qr",value:true|false), tool(name:"inferno",value:"off|pip|split|overlay"), overlay(value), gravity(value), board(preset:"tab|a4|a3|table|fullscreen_open|fullscreen_close").`;
 
@@ -1163,6 +1194,7 @@ async function callGeminiInteractive(userMessage, apiKey, historyTurns = [], { t
   }
   throw lastErr || new Error('Gemini request failed');
 }
+
 /* =========================================================================
    TRANSPARENT 3D FLOATING VOICE CHAT (OPTIONAL, NON-BLOCKING, 4 FPS THROTTLED)
    ========================================================================= */
@@ -1382,7 +1414,7 @@ export const VoiceAI = (() => {
     if (!chatLogEl) chatLogEl = $('ai-chat-log');
     if (!chatLogEl) return;
     if (!chatMessages.length) {
-      chatLogEl.innerHTML = `<div class="ai-empty muted">Tap <b>Start Conversation</b>, tap <b>Voice</b> in the top HUD, or hold <b>👍 Thumbs Up (1.0s)</b> to summon your 3D AI Buddy!</div>`;
+      chatLogEl.innerHTML = `<div class="ai-empty muted">Tap <b>Start Conversation</b>, tap <b>+ Sculta Flange</b> to test WASM, or hold <b>👍 Thumbs Up (1.0s)</b>!</div>`;
       return;
     }
     chatLogEl.innerHTML = chatMessages.map((m) => {
@@ -1705,7 +1737,7 @@ export const VoiceAI = (() => {
       }
     }
 
-    const hint = 'Try "add gold rocket", "move rocket right", "delete it", or paste a free Gemini key below.';
+    const hint = 'Try "build Sculta flange", "export STEP", "add gold rocket", or paste a free Gemini key below.';
     pushChatBubble('bot', hint, { model: 'Local' });
     VoiceBuddy3D.setState('idle');
     VoiceChat3D.setState({ status: 'idle', liveRole: 'ai', liveText: hint }, { immediate: true });
@@ -1804,6 +1836,8 @@ export const VoiceAI = (() => {
         </div>
         <div id="ai-chat-log" class="ai-chat-log no-scroll"></div>
         <div class="ai-sugg-row no-scroll">
+          <button type="button" class="ai-sugg-btn" data-prompt="Build Sculta flange">+ Sculta Flange</button>
+          <button type="button" class="ai-sugg-btn" data-prompt="Export STEP">Export STEP</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Model a phone stand with a slot and cable hole">+ CAD Phone Stand</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Export STL">Export STL</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Add a gold rocket on the left">+ Gold Rocket</button>
