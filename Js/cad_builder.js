@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { clamp, toast } from './state.js';
-import { initSculta, compileScultaToThree, exportScultaCAD, getLastScultaError } from './sculta_engine.js';
+import {
+  initSculta, compileScultaToThree, exportScultaCAD,
+  getLastScultaError, getScultaSpec, validateScultaScript
+} from './sculta_engine.js';
 
 let csgLibPromise = null;
 let stlExporterPromise = null;
@@ -16,7 +19,7 @@ export async function ensureScultaReady() {
 
 /**
  * Builds a watertight B-rep 3D mesh from a Sculta pipe script (`kind: 'sculta'`).
- * Surfaces real compilation errors via toast before falling back to a placeholder box.
+ * Never spawns a silent solid fallback cube — surfaces the exact compiler error via toast.
  */
 export async function buildScultaMesh(spec, { color = '#22d3ee', wf = false } = {}) {
   const script = typeof spec === 'string' ? spec : (spec?.script || '');
@@ -37,17 +40,16 @@ export async function buildScultaMesh(spec, { color = '#22d3ee', wf = false } = 
 
   const errMsg = getLastScultaError();
   if (errMsg) {
-    toast(`Sculta compile error: ${errMsg.slice(0, 100)}`, 'warn');
+    toast(`Sculta compile error: ${errMsg.slice(0, 110)}`, 'warn');
   }
 
-  // Safe fallback if script syntax failed or WASM unavailable
-  const fbMat = makeCADMaterial(color || spec?.color || '#f59e0b', mat, Boolean(wf));
-  const fb = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.045, 0.045), fbMat);
-  fb.userData.engine = 'sculta-fallback';
-  return { root: groundAndCenter(fb), anim: [], exp: [] };
+  // Return an empty group instead of a misleading solid cube
+  const empty = new THREE.Group();
+  empty.userData.engine = 'sculta-error';
+  return { root: empty, anim: [], exp: [] };
 }
 
-export { exportScultaCAD };
+export { exportScultaCAD, getScultaSpec, validateScultaScript };
 
 async function getCSG() {
   if (!csgLibPromise) {
@@ -168,7 +170,6 @@ export async function buildCADMesh(spec, { color = '#22d3ee', wf = false } = {})
 
   const csg = await getCSG();
 
-  // Fallback if offline / CDN unavailable: render positive shapes cleanly
   if (!csg) {
     const grp = new THREE.Group();
     for (const op of ops) {
@@ -236,7 +237,6 @@ export async function exportObjectToSTL(pivot, name = 'SpatialSync_Part') {
     const exporter = new STLExporter();
     const exportWrap = new THREE.Group();
     const clone = pivot.clone(true);
-    // Convert Three.js meters -> exact 1:1 millimeters for 3D printer slicers (Cura / Prusa / Bambu)
     clone.position.set(0, 0, 0);
     clone.rotation.set(0, 0, 0);
     clone.scale.multiplyScalar(1000);
