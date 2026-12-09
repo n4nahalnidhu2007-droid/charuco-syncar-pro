@@ -5,6 +5,7 @@ import { anchorGroup, dispose3D } from './scene3d.js';
 const MAX_KEYFRAMES = 12;
 const WORKER_W = 320;
 const WORKER_H = 240;
+const RELOC_INTERVAL_MS = 400; // ~2.5 Hz background matching
 
 export const RoomMapper = (() => {
   const mapGroup = new THREE.Group();
@@ -24,6 +25,13 @@ export const RoomMapper = (() => {
   let updatedAt = 0;
   let lastQuality = 0;
   let showVisuals = true;
+
+  // Viewer Visual Relocalization State
+  let relocActive = false;
+  let lastRelocRunTs = 0;
+  let lastRelocHitTs = 0;
+  let lastMatchCount = 0;
+  let relocLocked = false;
 
   const _camPosW = new THREE.Vector3();
   const _camQuatW = new THREE.Quaternion();
@@ -141,7 +149,6 @@ export const RoomMapper = (() => {
       const p = new THREE.Vector3(...kf.pose.p);
       const q = new THREE.Quaternion(...kf.pose.q);
 
-      // Mini 3D camera frustum wireframe
       const s = 0.045;
       const w = s * 0.8, h = s * 0.6, d = -s;
       const verts = [
@@ -156,7 +163,6 @@ export const RoomMapper = (() => {
       lines.raycast = noRay;
       mapGroup.add(lines);
 
-      // Sparse 3D landmark dots
       for (const pt of (kf.pts || [])) {
         const m = new THREE.Mesh(dotGeo, dotMat);
         m.position.set(pt[0], pt[1], pt[2]);
@@ -201,19 +207,79 @@ export const RoomMapper = (() => {
     return true;
   }
 
-  async function matchLiveFrame(video) {
-    if (!keyframes.length) return null;
+  function computeBoardPoseFromMatch(hit) {
+    if (!hit || !hit.pose) return null;
+    const kfCamPos = new THREE.Vector3(...hit.pose.p);
+    const kfCamQuat = new THREE.Quaternion(...hit.pose.q).normalize();
+
+    // Invert keyframe's camera-in-board pose -> board-in-camera pose
+    const invQ = kfCamQuat.clone().invert();
+    const boardPos = kfCamPos.clone().negate().applyQuaternion(invQ);
+
+    // Apply subtle median 2D parallax shift from matched keypoints
+    const ms = hit.matches || [];
+    if (ms.length >= 6) {
+      const dus = ms.map((m) => m.live.u - m.ref.u).sort((a, b) => a - b);
+      const dvs = ms.map((m) => m.live.v - m.ref.v).sort((a, b) => a - b);
+      const medDu = dus[Math.floor(dus.length * 0.5)];
+      const medDv = dvs[Math.floor(dvs.length * 0.5)];
+      const depthM = clamp(boardPos.length(), 0.25, 2.5);
+      boardPos.x += clamp(medDu * depthM * 0.85, -0.35, 0.35);
+      boardPos.y -= clamp(medDv * depthM * 0.65, -0.35, 0.35);
+    }
+
+    return { position: boardPos, quaternion: invQ };
+  }
+
+  function setRelocalization(on) {
+    if (on && !keyframes.length) {
+      toast('Host needs to capture at least 1 Room Keyframe first', 'warn');
+      return;
+    }
+    relocActive = Boolean(on);
+    if (!relocActive) {
+      relocLocked = false;
+      lastMatchCount = 0;
+    } else {
+      toast('Pan camera slowly to match Host Room Map…', 'info');
+    }
+    updateUI();
+  }
+
+  function tickRelocalization(video, now, onPoseMatched) {
+    if (!relocActive || !keyframes.length || workerBusy) return;
+    if (now - lastRelocRunTs < RELOC_INTERVAL_MS) return;
+    lastRelocRunTs = now;
+
     const buf = grabVideoRGBA(video);
-    if (!buf) return null;
-    const res = await runWorkerTask(
-      { type: 'match', w: WORKER_W, h: WORKER_H, buffer: buf, keyframes },
-      [buf]
-    );
-    return res?.hit || null;
+    if (!buf) return;
+
+    runWorkerTask({ type: 'match', w: WORKER_W, h: WORKER_H, buffer: buf, keyframes }, [buf]).then((res) => {
+      if (!relocActive || !res) return;
+      if (res.hit && res.hit.matchCount >= 10) {
+        const pose = computeBoardPoseFromMatch(res.hit);
+        if (pose) {
+          const wasLocked = relocLocked;
+          relocLocked = true;
+          lastMatchCount = res.hit.matchCount;
+          lastRelocHitTs = performance.now();
+          if (typeof onPoseMatched === 'function') onPoseMatched(pose, res.hit.matchCount);
+          if (!wasLocked) toast(`Room Matched! (${res.hit.matchCount} visual landmarks)`, 'ok');
+          updateUI();
+        }
+      } else if (relocLocked && (performance.now() - lastRelocHitTs > 1800)) {
+        relocLocked = false;
+        lastMatchCount = 0;
+        updateUI();
+      }
+    });
   }
 
   function clearMap(silent = false) {
     keyframes = [];
+    relocActive = false;
+    relocLocked = false;
+    lastMatchCount = 0;
     updatedAt = Date.now();
     rebuildVisuals();
     updateUI();
@@ -245,13 +311,29 @@ export const RoomMapper = (() => {
     const totalPts = keyframes.reduce((acc, k) => acc + (k.kps?.length || 0), 0);
     if ($('rmap-feat-count')) $('rmap-feat-count').textContent = `${totalPts} pts`;
     if ($('rmap-qual-badge')) {
-      $('rmap-qual-badge').textContent = `Detail: ${lastQuality}%`;
-      $('rmap-qual-badge').className = lastQuality >= 60 ? 'badge ok' : (lastQuality >= 30 ? 'badge warn' : 'badge');
+      if (relocLocked) {
+        $('rmap-qual-badge').textContent = `Matched (${lastMatchCount})`;
+        $('rmap-qual-badge').className = 'badge ok';
+      } else if (relocActive) {
+        $('rmap-qual-badge').textContent = 'Scanning Room…';
+        $('rmap-qual-badge').className = 'badge cyan';
+      } else {
+        $('rmap-qual-badge').textContent = `Detail: ${lastQuality}%`;
+        $('rmap-qual-badge').className = lastQuality >= 60 ? 'badge ok' : (lastQuality >= 30 ? 'badge warn' : 'badge');
+      }
     }
     const bVis = $('btn-rmap-vis');
     if (bVis) {
       bVis.textContent = showVisuals ? 'Map Visuals: ON' : 'Map Visuals: OFF';
       bVis.classList.toggle('active', showVisuals);
+    }
+    const bMatch = $('btn-rmap-match');
+    if (bMatch) {
+      bMatch.textContent = relocActive ? (relocLocked ? 'Room Matched ✓' : 'Stop Matching') : 'Scan to Match Room';
+      bMatch.classList.toggle('active', relocActive);
+      bMatch.classList.toggle('emerald', relocLocked);
+      bMatch.disabled = !keyframes.length;
+      bMatch.style.opacity = keyframes.length ? '1' : '0.45';
     }
   }
 
@@ -276,8 +358,11 @@ export const RoomMapper = (() => {
         <button id="btn-rmap-vis" class="btn sm active" type="button">Map Visuals: ON</button>
         <button id="btn-rmap-clear" class="btn sm danger" type="button">Clear</button>
       </div>
+      <div class="row">
+        <button id="btn-rmap-match" class="btn sm indigo" style="flex:1;" type="button">Scan to Match Room</button>
+      </div>
       <div class="muted" style="font-size:10.5px;">
-        Lock on your ChArUco board in AR View, then pan around the room and tap <b>+ Capture Keyframe</b> to build a compact shared Room Map.
+        <b>Host:</b> Lock ChArUco board in AR View &amp; capture keyframes. <b>Viewers:</b> Tap <b>Scan to Match Room</b> to align without seeing the board.
       </div>
     `;
     pane.insertBefore(card, pane.firstChild);
@@ -292,17 +377,20 @@ export const RoomMapper = (() => {
       updateUI();
     });
     $('btn-rmap-clear')?.addEventListener('click', () => clearMap(false));
+    $('btn-rmap-match')?.addEventListener('click', () => setRelocalization(!relocActive));
     updateUI();
   }
 
   return {
     mountUI,
     captureKeyframe,
-    matchLiveFrame,
+    setRelocalization,
+    tickRelocalization,
     clearMap,
     exportRoomMap,
     importRoomMap,
     updateVisibility,
+    isRelocLocked: () => relocLocked,
     getKeyframeCount: () => keyframes.length
   };
 })();
