@@ -147,7 +147,7 @@
     <div id="gaze-left" class="gaze-dot"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="#22d3ee" stroke-width="3" stroke-dasharray="56.55" stroke-dashoffset="56.55"/></svg></div>
     <div id="gaze-right" class="gaze-dot"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="#22d3ee" stroke-width="3" stroke-dasharray="56.55" stroke-dashoffset="56.55"/></svg></div>
 
-    <!-- UNCLUTTERED FLAGSHIP TOP HUD -->
+    <!-- DETACHED SPATIAL TOP HUD -->
     <header id="top-hud">
       <!-- Row 1: Primary Mode Switcher + Compact Tools Menu -->
       <div class="hud-bar">
@@ -251,41 +251,41 @@
       </div>
     </header>
 
-    <!-- COLLAPSIBLE BOTTOM DRAWER (CLEAN 7-TAB CATEGORIZED PILL BAR) -->
+    <!-- FLOATING LEFT ORBITAL TOOL RAIL (DESKTOP/TABLET) + SPATIAL INSPECTOR -->
     <section id="bottom-drawer">
       <div class="drawer-box">
         <div class="drawer-head">
           <div class="tabs no-scroll" id="drawer-tabs">
-            <button class="tab-btn active host-only" data-tab="objects" type="button">
+            <button class="tab-btn active host-only" data-tab="objects" data-label="Objects" title="Objects" type="button">
               <svg class="ic" viewBox="0 0 24 24"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>
               <span>Objects</span>
             </button>
-            <button class="tab-btn" data-tab="board" type="button">
+            <button class="tab-btn" data-tab="board" data-label="Board" title="Board" type="button">
               <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
               <span>Board</span>
             </button>
-            <button class="tab-btn host-only" data-tab="scan" type="button">
+            <button class="tab-btn host-only" data-tab="scan" data-label="360° Scan" title="360° Scan" type="button">
               <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
               <span>360° Scan</span>
             </button>
-            <button class="tab-btn" data-tab="sync" type="button">
+            <button class="tab-btn" data-tab="sync" data-label="Sync Room" title="Sync Room" type="button">
               <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>
               <span>Sync Room</span>
             </button>
-            <button class="tab-btn host-only" data-tab="xr" type="button">
+            <button class="tab-btn host-only" data-tab="xr" data-label="Spatial XR" title="Spatial XR" type="button">
               <svg class="ic" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg>
               <span>XR</span>
             </button>
-            <button class="tab-btn host-only" data-tab="vision" type="button">
+            <button class="tab-btn host-only" data-tab="vision" data-label="Vision & Hands" title="Vision & Hands" type="button">
               <svg class="ic" viewBox="0 0 24 24"><path d="m12 2 10 6-10 6L2 8l10-6Z"/><path d="m2 14 10 6 10-6"/></svg>
               <span>Vision</span>
             </button>
-            <button class="tab-btn" data-tab="voice" type="button">
+            <button class="tab-btn" data-tab="voice" data-label="Voice AI" title="Voice AI" type="button">
               <svg class="ic" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
               <span>Voice AI</span>
             </button>
           </div>
-          <button id="btn-drawer-toggle" class="btn sm icon-only" type="button" title="Minimize / Expand Drawer" aria-label="Toggle Drawer">
+          <button id="btn-drawer-toggle" class="btn sm icon-only" type="button" title="Collapse / Expand Inspector" aria-label="Toggle Inspector">
             <svg id="drawer-chevron" class="ic" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
           </button>
         </div>
@@ -663,7 +663,6 @@
       });
 
       window.selectDrawerTab = function (tabId) {
-        // Backward compatibility if anything references legacy 'spatial' tab
         const mapped = tabId === 'spatial' ? 'vision' : tabId;
         document.querySelectorAll('#drawer-tabs .tab-btn').forEach((b) => {
           b.classList.toggle('active', b.dataset.tab === mapped);
