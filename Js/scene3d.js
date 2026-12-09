@@ -10,7 +10,7 @@ import {
 } from './state.js';
 import { masterBoardCanvas } from './charuco.js';
 import { DepthOcclusion } from './depth_occlusion.js';
-import { buildCADMesh, exportObjectToSTL } from './cad_builder.js';
+import { buildCADMesh, buildScultaMesh, exportObjectToSTL, exportScultaCAD } from './cad_builder.js';
 
 
 export const glCanvas = $('gl-canvas');
@@ -18,7 +18,7 @@ export const ovCanvas = $('overlay-canvas');
 export const ovCtx = ovCanvas.getContext('2d');
 export const stereoVidCanvas = $('stereo-video-canvas');
 export const stereoVidCtx = stereoVidCanvas.getContext('2d');
-export const camVideo = $('ar-video');
+export const camVideo = $('cam-video') || $('ar-video');
 
 function setBtnLbl(el, text) {
   if (!el) return;
@@ -154,6 +154,7 @@ let btnArSpin = null;
 let btnArMove = null;
 let btnArUndo = null;
 let btnObjUndo = null;
+let btnExportStep = null;
 
 function cloneObjectsForUndo() {
   return STATE.objects.map((o) => ({
@@ -255,6 +256,15 @@ function mountUpgrade4TouchUI() {
     btnExportSTL.addEventListener('click', exportSelectedObjectSTL);
     grp.appendChild(btnExportSTL);
 
+    btnExportStep = document.createElement('button');
+    btnExportStep.id = 'btn-obj-step';
+    btnExportStep.type = 'button';
+    btnExportStep.className = 'btn sm indigo';
+    btnExportStep.textContent = 'Export STEP';
+    btnExportStep.style.display = 'none';
+    btnExportStep.addEventListener('click', () => exportSelectedObjectCAD('step'));
+    grp.appendChild(btnExportStep);
+
     resetSelBtn.addEventListener('click', () => pushUndoSnapshot(), { capture: true });
   }
 
@@ -314,6 +324,17 @@ export async function exportSelectedObjectSTL() {
   if (!sel) { toast('Select a 3D object first', 'warn'); return false; }
   const rt = objectRuntimes.get(sel.id);
   return await exportObjectToSTL(rt?.pivot, sel.name);
+}
+
+export async function exportSelectedObjectCAD(format = 'step') {
+  const sel = getSelectedObj();
+  if (!sel) { toast('Select a 3D object first', 'warn'); return false; }
+  if (sel.kind === 'sculta' && sel.spec?.script) {
+    return await exportScultaCAD(sel.spec.script, format, sel.name);
+  }
+  if (format === 'stl') return await exportSelectedObjectSTL();
+  toast('STEP / 3MF export is available for Sculta B-rep CAD parts (exporting STL instead)', 'info');
+  return await exportSelectedObjectSTL();
 }
 
 const TEX_PROPS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'alphaMap', 'bumpMap'];
@@ -390,7 +411,7 @@ export function rebuildBoardVisuals() {
 }
 
 /* =========================================================================
-   3D OBJECTS (PRESETS, TEXT-TO-3D, GLB/OBJ/STL & RECONCILIATION)
+   3D OBJECTS (PRESETS, TEXT-TO-3D, SCULTA B-REP, CSG, GLB/OBJ/STL)
    ========================================================================= */
 const COLOR_WORDS = {
   red: '#ef4444', blue: '#3b82f6', green: '#10b981', yellow: '#eab308', orange: '#f97316',
@@ -577,7 +598,9 @@ export async function reconcileSceneObjects() {
       try {
         const built = (o.kind === 'preset' || o.kind === 'text3d')
           ? buildPresetOrTextMesh(o)
-          : (o.kind === 'cad' ? await buildCADMesh(o.spec, { color: o.color, wf: o.wf }) : await loadCustomMesh(o));
+          : (o.kind === 'sculta'
+              ? await buildScultaMesh(o.spec, { color: o.color, wf: o.wf })
+              : (o.kind === 'cad' ? await buildCADMesh(o.spec, { color: o.color, wf: o.wf }) : await loadCustomMesh(o)));
 
         if (objectRuntimes.get(o.id) === rt && rt.sig === sig) {
           rt.root = built.root; rt.anim = built.anim; rt.exp = built.exp; rt.pivot.add(rt.root);
@@ -645,6 +668,9 @@ export function renderObjList() {
 
 export function syncSlidersFromSelected() {
   const sel = getSelectedObj();
+  if (btnExportStep) {
+    btnExportStep.style.display = (sel && sel.kind === 'sculta') ? 'inline-flex' : 'none';
+  }
   if (!sel) return;
   const setS = (k, val, txt) => { if ($('sl-' + k)) $('sl-' + k).value = val; if ($('val-' + k)) $('val-' + k).textContent = txt; };
   setS('px', sel.px, `${Math.round(sel.px)} mm`);
@@ -1127,10 +1153,10 @@ export async function ensureCameraRunning() {
 
 export async function startARCam() {
   clearTimeout(vrState.hintTimer);
-  $('vr-exit-hint').style.display = 'none';
-  $('vr-divider').style.display = 'none';
-  $('top-hud').style.display = 'flex';
-  $('bottom-drawer').style.display = 'flex';
+  if ($('vr-exit-hint')) $('vr-exit-hint').style.display = 'none';
+  if ($('vr-divider')) $('vr-divider').style.display = 'none';
+  if ($('top-hud')) $('top-hud').style.display = 'flex';
+  if ($('bottom-drawer')) $('bottom-drawer').style.display = 'flex';
   stereoVidCanvas.style.display = 'none';
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
@@ -1168,18 +1194,20 @@ export async function startVRMode() {
 
   camVideo.style.display = 'none';
   stereoVidCanvas.style.display = 'block';
-  $('top-hud').style.display = 'none';
-  $('bottom-drawer').style.display = 'none';
-  $('vr-divider').style.display = 'block';
+  if ($('top-hud')) $('top-hud').style.display = 'none';
+  if ($('bottom-drawer')) $('bottom-drawer').style.display = 'none';
+  if ($('vr-divider')) $('vr-divider').style.display = 'block';
   ovCtx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
 
   const hint = $('vr-exit-hint');
-  clearTimeout(vrState.hintTimer);
-  hint.style.display = 'block'; hint.style.opacity = '1';
-  vrState.hintTimer = setTimeout(() => {
-    hint.style.opacity = '0';
-    setTimeout(() => { if (STATE.mode === 'vr') hint.style.display = 'none'; }, 460);
-  }, 2200);
+  if (hint) {
+    clearTimeout(vrState.hintTimer);
+    hint.style.display = 'block'; hint.style.opacity = '1';
+    vrState.hintTimer = setTimeout(() => {
+      hint.style.opacity = '0';
+      setTimeout(() => { if (STATE.mode === 'vr') hint.style.display = 'none'; }, 460);
+    }, 2200);
+  }
 
   updateVisibilityGate(); updateModeButtons(); hooks.updateGazeDotsUI(); hooks.sendParticipantHeartbeat();
   hooks.updateDepthUI?.();
@@ -1188,10 +1216,10 @@ export async function startVRMode() {
 export function exitVRModeToAR() {
   if (STATE.mode !== 'vr') return;
   clearTimeout(vrState.hintTimer);
-  $('vr-exit-hint').style.display = 'none';
-  $('vr-divider').style.display = 'none';
-  $('top-hud').style.display = 'flex';
-  $('bottom-drawer').style.display = 'flex';
+  if ($('vr-exit-hint')) $('vr-exit-hint').style.display = 'none';
+  if ($('vr-divider')) $('vr-divider').style.display = 'none';
+  if ($('top-hud')) $('top-hud').style.display = 'flex';
+  if ($('bottom-drawer')) $('bottom-drawer').style.display = 'flex';
   stereoVidCanvas.style.display = 'none';
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
@@ -1206,10 +1234,10 @@ export function exitVRModeToAR() {
 
 export function switchToSim() {
   clearTimeout(vrState.hintTimer);
-  $('vr-exit-hint').style.display = 'none';
-  $('vr-divider').style.display = 'none';
-  $('top-hud').style.display = 'flex';
-  $('bottom-drawer').style.display = 'flex';
+  if ($('vr-exit-hint')) $('vr-exit-hint').style.display = 'none';
+  if ($('vr-divider')) $('vr-divider').style.display = 'none';
+  if ($('top-hud')) $('top-hud').style.display = 'flex';
+  if ($('bottom-drawer')) $('bottom-drawer').style.display = 'flex';
   stereoVidCanvas.style.display = 'none';
   renderer.setScissorTest(false);
   renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
