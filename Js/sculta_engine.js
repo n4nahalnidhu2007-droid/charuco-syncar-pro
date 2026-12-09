@@ -13,6 +13,7 @@ let wasmExports = null;
 let initPromise = null;
 let loadSource = 'unloaded'; // 'local-wasm' | 'failed'
 let lastScultaError = '';
+let cachedSpecText = '';
 
 /**
  * Lazy-loads and instantiates your self-hosted Js/wasm/sculta.wasm directly.
@@ -33,7 +34,6 @@ export async function initSculta() {
           const streamed = await WebAssembly.instantiateStreaming(res.clone(), {});
           instance = streamed.instance;
         } catch (_) {
-          // Fallback if server MIME type is not application/wasm
           const buf = await res.arrayBuffer();
           const inst = await WebAssembly.instantiate(buf, {});
           instance = inst.instance;
@@ -101,11 +101,73 @@ function consumeResult(exp, resHandle) {
     const bytes = (ptr && len > 0)
       ? new Uint8Array(exp.memory.buffer, ptr, len).slice()
       : new Uint8Array(0);
-    const text = isErr ? utf8Dec.decode(bytes) : '';
+    const text = bytes.length ? utf8Dec.decode(bytes) : '';
     return { isErr, bytes, text };
   } finally {
     if (typeof exp.sculta_result_free === 'function') {
       try { exp.sculta_result_free(resHandle); } catch (_) {}
+    }
+  }
+}
+
+/**
+ * Reads the official Sculta-Pipe language reference directly from Js/wasm/sculta.wasm
+ * so Gemini always uses the exact syntax supported by your WASM build.
+ */
+export async function getScultaSpec() {
+  if (cachedSpecText) return cachedSpecText;
+  const exp = await initSculta();
+  if (!exp || typeof exp.sculta_spec !== 'function') return '';
+
+  try {
+    const res = consumeResult(exp, exp.sculta_spec());
+    if (!res.isErr && res.text && res.text.trim()) {
+      cachedSpecText = res.text.trim();
+      return cachedSpecText;
+    }
+  } catch (err) {
+    console.warn('[Sculta] sculta_spec() read failed:', err);
+  }
+  return '';
+}
+
+/**
+ * Fast (~5 ms) dry-run validator for a Sculta-Pipe script.
+ * Returns { ok: true } or { ok: false, error: '...' }.
+ */
+export async function validateScultaScript(script) {
+  const cleanScript = String(script || '').trim();
+  if (!cleanScript) return { ok: false, error: 'Empty Sculta script' };
+
+  const exp = await initSculta();
+  if (!exp) return { ok: false, error: lastScultaError || 'Sculta WASM not loaded' };
+  if (typeof exp.sculta_session_new !== 'function' || typeof exp.sculta_session_eval !== 'function') {
+    return { ok: false, error: 'WASM missing session eval exports' };
+  }
+
+  const session = exp.sculta_session_new();
+  if (!session) return { ok: false, error: 'Failed to create Sculta WASM session' };
+
+  try {
+    const sBuf = writeUtf8(exp, cleanScript);
+    let evalRes;
+    try {
+      evalRes = consumeResult(exp, exp.sculta_session_eval(session, sBuf.ptr, sBuf.len));
+    } finally {
+      freeUtf8(exp, sBuf.ptr, sBuf.len);
+    }
+    if (evalRes.isErr) {
+      lastScultaError = evalRes.text || 'Sculta script syntax error';
+      return { ok: false, error: lastScultaError };
+    }
+    lastScultaError = '';
+    return { ok: true, error: '' };
+  } catch (err) {
+    lastScultaError = err?.message || String(err);
+    return { ok: false, error: lastScultaError };
+  } finally {
+    if (typeof exp.sculta_session_free === 'function') {
+      try { exp.sculta_session_free(session); } catch (_) {}
     }
   }
 }
@@ -126,7 +188,6 @@ async function evalAndExportBytes(script, format = 'glb') {
   if (!session) throw new Error('Failed to create Sculta WASM session');
 
   try {
-    // 1. Evaluate pipe script
     const sBuf = writeUtf8(exp, script);
     let evalRes;
     try {
@@ -138,7 +199,6 @@ async function evalAndExportBytes(script, format = 'glb') {
       throw new Error(evalRes.text || 'Sculta script syntax error');
     }
 
-    // 2. Export scene bytes
     const fmt = String(format || 'glb').toLowerCase();
     const fBuf = writeUtf8(exp, fmt);
     let exportRes;
@@ -198,10 +258,21 @@ function groundAndCenter(rawScene, { color, mat, wf, unitScale }) {
     }
   });
 
-  // Scale millimeters -> Three.js meters (1:1 physical scale on ChArUco board)
-  rawScene.scale.multiplyScalar(clamp(Number(unitScale) || 0.001, 0.0001, 1.0));
   wrap.add(rawScene);
   wrap.updateMatrixWorld(true);
+
+  // Smart unit guard: if Sculta exported in millimeters (maxDim > 0.6), convert mm -> meters.
+  // If already in glTF meters (e.g. units("mm") auto-scaled by Sculta), keep 1:1 meters!
+  const rawBox = new THREE.Box3().setFromObject(rawScene);
+  if (!rawBox.isEmpty()) {
+    const sz = new THREE.Vector3();
+    rawBox.getSize(sz);
+    const maxDim = Math.max(sz.x, sz.y, sz.z);
+    if (maxDim > 0.6) {
+      rawScene.scale.multiplyScalar(clamp(Number(unitScale) || 0.001, 0.0001, 1.0));
+      wrap.updateMatrixWorld(true);
+    }
+  }
 
   const box = new THREE.Box3().setFromObject(rawScene);
   if (!box.isEmpty()) {
