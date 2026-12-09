@@ -20,22 +20,21 @@ const NO_HAND_WATCHDOG_MS    = 120;
 const GESTURE_STABILITY_MS   = 180;
 const MODE_SWITCH_LOCKOUT_MS = 1000;
 
-const THUMBS_UP_HOLD_MS      = 1000;  // 1.00s 👍 Thumbs Up -> Start Host AI Voice + Greeting!
-const THUMBS_UP_COOLDOWN_MS  = 4000;  // 4.00s re-trigger lockout so it never spams
-const SUMMON_HOLD_MS         = 1400;  // 1.40s Open Palm -> Enter PANEL HANDS / Summon Panel
-const PARK_HOLD_MS           = 900;   // 0.90s Peace -> Park Panel in space & return to OBJECT HANDS
-const CLOSE_HOLD_MS          = 1100;  // 1.10s Fist -> Hide Panel & return to OBJECT HANDS
+const THUMBS_UP_HOLD_MS      = 1000;
+const THUMBS_UP_COOLDOWN_MS  = 4000;
+const SUMMON_HOLD_MS         = 1400;
+const PARK_HOLD_MS           = 900;
+const CLOSE_HOLD_MS          = 1100;
 const HOLD_GRACE_MS          = 220;
 
 const BTN_CLICK_HOLD_MS      = 800;
 const BTN_CLICK_GRACE_MS     = 110;
 const BTN_GLOBAL_COOLDOWN_MS = 850;
 
-const OPACITY_PRESETS        = [0.50, 0.62, 0.78];
+const OPACITY_PRESETS        = [0.54, 0.68, 0.82];
 
 let activeHandMode = 'OBJECT';
 
-// Lightweight Procedural Web Audio Glass Tick + Android Haptic Pulse
 let audioCtx = null;
 function playGlassClickFeedback(pitch = 940) {
   try {
@@ -72,7 +71,7 @@ function getActiveRenderCam() {
 }
 
 /* =========================================================================
-   1. WORLD-LOCKED, STRICT 90° VERTICAL FROSTED GLASS AR PANEL
+   1. WORLD-LOCKED, STRICT 90° VERTICAL SMOKED-GLASS SPATIAL AR PANEL
    ========================================================================= */
 export const SpatialOS = (() => {
   const root = new THREE.Group();
@@ -115,7 +114,7 @@ export const SpatialOS = (() => {
   panelGroup.add(mainMesh);
 
   const backMat = new THREE.MeshBasicMaterial({
-    color: 0x0b1324, transparent: true, opacity: 0.46, depthWrite: false, depthTest: true, side: THREE.BackSide
+    color: 0x16181e, transparent: true, opacity: 0.48, depthWrite: false, depthTest: true, side: THREE.BackSide
   });
   const backMesh = new THREE.Mesh(new THREE.PlaneGeometry(PANEL_W, PANEL_H), backMat);
   backMesh.position.z = -0.002;
@@ -123,7 +122,7 @@ export const SpatialOS = (() => {
   panelGroup.add(backMesh);
 
   const popMat = new THREE.MeshBasicMaterial({
-    color: 0x22d3ee, transparent: true, opacity: 0.16, depthWrite: false, depthTest: true
+    color: 0x38bdf8, transparent: true, opacity: 0.16, depthWrite: false, depthTest: true
   });
   const hoverPopMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.04), popMat);
   hoverPopMesh.visible = false;
@@ -148,13 +147,13 @@ export const SpatialOS = (() => {
   barMesh.userData.surface = 'bar';
   panelGroup.add(barMesh);
 
-  const stemMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.42, depthWrite: false });
+  const stemMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.42, depthWrite: false });
   const anchorStem = new THREE.Mesh(new THREE.CylinderGeometry(0.0014, 0.0014, GROUND_CLEARANCE, 8), stemMat);
   anchorStem.position.set(0, BAR_OFFSET_Y - BAR_H * 0.5 - GROUND_CLEARANCE * 0.5, 0);
   anchorStem.renderOrder = 18;
   panelGroup.add(anchorStem);
 
-  const footMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false });
+  const footMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false });
   const anchorFoot = new THREE.Mesh(new THREE.RingGeometry(0.008, 0.014, 28).rotateX(-Math.PI / 2), footMat);
   anchorFoot.position.set(0, BAR_OFFSET_Y - BAR_H * 0.5 - GROUND_CLEARANCE + 0.0008, 0);
   anchorFoot.renderOrder = 18;
@@ -205,7 +204,7 @@ export const SpatialOS = (() => {
 
   let lastAnimTickTs = 0;
 
-  function getGlassAlpha() { return OPACITY_PRESETS[opacityIdx] || 0.62; }
+  function getGlassAlpha() { return OPACITY_PRESETS[opacityIdx] || 0.68; }
 
   function roundRect(c, x, y, w, h, r) {
     c.beginPath();
@@ -375,33 +374,33 @@ export const SpatialOS = (() => {
       : 0;
 
     if (isFlashing) c.fillStyle = 'rgba(52, 211, 153, 0.94)';
-    else if (b.danger) c.fillStyle = isHov ? 'rgba(244, 63, 94, 0.88)' : 'rgba(136, 19, 55, 0.78)';
-    else if (b.primary || b.active) c.fillStyle = isHov ? 'rgba(34, 211, 238, 0.92)' : 'rgba(14, 116, 144, 0.86)';
-    else c.fillStyle = isHov ? 'rgba(30, 58, 84, 0.92)' : 'rgba(18, 28, 46, 0.84)';
+    else if (b.danger) c.fillStyle = isHov ? 'rgba(244, 63, 94, 0.78)' : 'rgba(136, 19, 55, 0.62)';
+    else if (b.primary || b.active) c.fillStyle = isHov ? 'rgba(56, 189, 248, 0.88)' : 'rgba(14, 165, 233, 0.68)';
+    else c.fillStyle = isHov ? 'rgba(255, 255, 255, 0.22)' : 'rgba(255, 255, 255, 0.09)';
 
-    roundRect(c, b.x, b.y, b.w, b.h, b.r || 14);
+    roundRect(c, b.x, b.y, b.w, b.h, b.r || 18);
     c.fill();
 
     if (holdProg > 0.01) {
       c.save();
-      roundRect(c, b.x, b.y, b.w, b.h, b.r || 14);
+      roundRect(c, b.x, b.y, b.w, b.h, b.r || 18);
       c.clip();
-      c.fillStyle = b.danger ? 'rgba(251, 113, 133, 0.55)' : 'rgba(34, 211, 238, 0.48)';
+      c.fillStyle = b.danger ? 'rgba(251, 113, 133, 0.55)' : 'rgba(56, 189, 248, 0.45)';
       c.fillRect(b.x, b.y, b.w * holdProg, b.h);
       c.fillStyle = '#34d399';
       c.fillRect(b.x, b.y + b.h - 5, b.w * holdProg, 5);
       c.restore();
     }
 
-    c.strokeStyle = isFlashing ? '#a7f3d0' : isHov ? '#67e8f9' : (b.active ? 'rgba(52, 211, 153, 0.78)' : 'rgba(255, 255, 255, 0.22)');
-    c.lineWidth = (isHov || isFlashing) ? 3 : 1.6;
-    roundRect(c, b.x, b.y, b.w, b.h, b.r || 14);
+    c.strokeStyle = isFlashing ? '#a7f3d0' : isHov ? 'rgba(255, 255, 255, 0.65)' : (b.active ? 'rgba(186, 230, 253, 0.55)' : 'rgba(255, 255, 255, 0.16)');
+    c.lineWidth = (isHov || isFlashing) ? 2.6 : 1.4;
+    roundRect(c, b.x, b.y, b.w, b.h, b.r || 18);
     c.stroke();
 
     c.save();
     c.globalAlpha = (inCooldown && !isFlashing) ? 0.52 : 0.98;
-    c.fillStyle = isFlashing ? '#04131c' : '#f8fafc';
-    c.font = `700 ${b.fs || 18}px Inter, sans-serif`;
+    c.fillStyle = isFlashing ? '#07080c' : '#f8fafc';
+    c.font = `600 ${b.fs || 18}px Inter, sans-serif`;
     c.textAlign = 'center';
     c.textBaseline = 'middle';
     c.fillText(b.label, b.x + b.w * 0.5, b.y + b.h * 0.5);
@@ -417,15 +416,15 @@ export const SpatialOS = (() => {
       : 0;
 
     c.save();
-    const accent = inCooldown ? '#94a3b8' : (hoveredBtn ? '#67e8f9' : '#22d3ee');
+    const accent = inCooldown ? '#94a3b8' : (hoveredBtn ? '#bae6fd' : '#38bdf8');
     const g = c.createRadialGradient(cx, cy, 3, cx, cy, 24);
-    g.addColorStop(0, inCooldown ? 'rgba(148,163,184,0.30)' : 'rgba(34,211,238,0.52)');
-    g.addColorStop(1, 'rgba(34,211,238,0)');
+    g.addColorStop(0, inCooldown ? 'rgba(148,163,184,0.30)' : 'rgba(56,189,248,0.50)');
+    g.addColorStop(1, 'rgba(56,189,248,0)');
     c.fillStyle = g;
     c.beginPath(); c.arc(cx, cy, 24, 0, Math.PI * 2); c.fill();
 
     c.beginPath(); c.arc(cx, cy, 14, 0, Math.PI * 2);
-    c.strokeStyle = 'rgba(255,255,255,0.68)'; c.lineWidth = 2; c.stroke();
+    c.strokeStyle = 'rgba(255,255,255,0.72)'; c.lineWidth = 2; c.stroke();
 
     if (holdProg > 0.02) {
       c.beginPath();
@@ -435,7 +434,7 @@ export const SpatialOS = (() => {
 
     c.beginPath(); c.arc(cx, cy, 5.5, 0, Math.PI * 2);
     c.fillStyle = accent; c.fill();
-    c.strokeStyle = '#04131c'; c.lineWidth = 1.6; c.stroke();
+    c.strokeStyle = '#07080c'; c.lineWidth = 1.6; c.stroke();
     c.restore();
   }
 
@@ -448,42 +447,43 @@ export const SpatialOS = (() => {
     mainButtons = [];
     ctx.clearRect(0, 0, cv.width, cv.height);
 
-    ctx.fillStyle = `rgba(10, 16, 28, ${glassA.toFixed(2)})`;
-    roundRect(ctx, 4, 4, cv.width - 8, cv.height - 8, 24);
+    // Charcoal Smoked-Glass Surface (matches 2D Spatial UI)
+    ctx.fillStyle = `rgba(22, 24, 30, ${glassA.toFixed(2)})`;
+    roundRect(ctx, 4, 4, cv.width - 8, cv.height - 8, 28);
     ctx.fill();
 
     const sheen = ctx.createLinearGradient(0, 4, 0, 150);
-    sheen.addColorStop(0, 'rgba(255, 255, 255, 0.09)');
+    sheen.addColorStop(0, 'rgba(255, 255, 255, 0.14)');
     sheen.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
     ctx.fillStyle = sheen;
-    roundRect(ctx, 4, 4, cv.width - 8, 146, 24);
+    roundRect(ctx, 4, 4, cv.width - 8, 146, 28);
     ctx.fill();
 
     const movingHi = moveMode || cursor.dragging;
-    ctx.strokeStyle = movingHi ? 'rgba(52, 211, 153, 0.94)' : (isPanelHands ? 'rgba(34, 211, 238, 0.72)' : 'rgba(148, 163, 184, 0.45)');
-    ctx.lineWidth = movingHi ? 4.2 : 2.8;
-    roundRect(ctx, 4, 4, cv.width - 8, cv.height - 8, 24);
+    ctx.strokeStyle = movingHi ? 'rgba(52, 211, 153, 0.92)' : (isPanelHands ? 'rgba(255, 255, 255, 0.34)' : 'rgba(255, 255, 255, 0.18)');
+    ctx.lineWidth = movingHi ? 3.8 : 2.2;
+    roundRect(ctx, 4, 4, cv.width - 8, cv.height - 8, 28);
     ctx.stroke();
 
-    ctx.fillStyle = movingHi ? 'rgba(16, 185, 129, 0.28)' : 'rgba(15, 23, 42, 0.56)';
-    roundRect(ctx, titlebarRect.x, titlebarRect.y, titlebarRect.w, titlebarRect.h, 14);
+    ctx.fillStyle = movingHi ? 'rgba(16, 185, 129, 0.24)' : 'rgba(10, 12, 16, 0.44)';
+    roundRect(ctx, titlebarRect.x, titlebarRect.y, titlebarRect.w, titlebarRect.h, 16);
     ctx.fill();
 
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = isPanelHands ? '#67e8f9' : '#fde68a';
+    ctx.fillStyle = isPanelHands ? '#bae6fd' : '#fde68a';
     ctx.font = '700 17px Inter, sans-serif';
     ctx.fillText(`${isPanelHands ? 'PANEL HANDS' : 'PARKED (OBJ HANDS)'}  •  ${PAGE_TITLES[STATE.arPanelPage]}`, 28, 30);
 
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.80)';
     ctx.font = '600 12.5px "JetBrains Mono", monospace';
     ctx.fillText(
       movingHi ? 'PLACING VERTICAL PANEL — Release to lock' : (sel ? `${sel.name}  |  ${sel.sc.toFixed(2)}x  |  ${Math.round(sel.ry)}°` : 'Locked 90° Vertical in Space'),
       28, 53
     );
 
-    drawGlassButton(ctx, mainButtons, { id: 'pgPrev', label: '◀', x: 484, y: 17, w: 62, h: 48, fs: 18 }, 'main', now);
-    drawGlassButton(ctx, mainButtons, { id: 'pgNext', label: '▶', x: 560, y: 17, w: 62, h: 48, fs: 18 }, 'main', now);
+    drawGlassButton(ctx, mainButtons, { id: 'pgPrev', label: '◀', x: 484, y: 17, w: 62, h: 48, fs: 18, r: 24 }, 'main', now);
+    drawGlassButton(ctx, mainButtons, { id: 'pgNext', label: '▶', x: 560, y: 17, w: 62, h: 48, fs: 18, r: 24 }, 'main', now);
 
     if (STATE.arPanelPage === 0) {
       [
@@ -504,15 +504,15 @@ export const SpatialOS = (() => {
         { id: 'sp_rocket',   label: '+ Rocket',     x: 430, y: 222, w: 186, h: 110, fs: 18, primary: true }
       ].forEach((b) => drawGlassButton(ctx, mainButtons, b, 'main', now));
     } else {
-      ctx.fillStyle = 'rgba(5, 8, 17, 0.82)';
-      roundRect(ctx, 22, 86, 466, 46, 12);
+      ctx.fillStyle = 'rgba(10, 12, 16, 0.78)';
+      roundRect(ctx, 22, 86, 466, 46, 14);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1.4; ctx.stroke();
-      ctx.fillStyle = '#f1f5f9'; ctx.font = '600 17px "JetBrains Mono", monospace';
+      ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.lineWidth = 1.4; ctx.stroke();
+      ctx.fillStyle = '#f8fafc'; ctx.font = '600 17px "JetBrains Mono", monospace';
       ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
       ctx.fillText((STATE.arTypedText || 'Type: red sphere, rocket...') + '|', 34, 109);
 
-      drawGlassButton(ctx, mainButtons, { id: 'kb_go', label: 'Create', x: 502, y: 86, w: 116, h: 46, fs: 16, primary: true }, 'main', now);
+      drawGlassButton(ctx, mainButtons, { id: 'kb_go', label: 'Create', x: 502, y: 86, w: 116, h: 46, fs: 16, r: 23, primary: true }, 'main', now);
 
       const rows = ['QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'];
       rows.forEach((row, ri) => {
@@ -521,17 +521,17 @@ export const SpatialOS = (() => {
         const sx = (cv.width - rowW) * 0.5, sy = 146 + ri * 60;
         for (let ci = 0; ci < row.length; ci++) {
           const ch = row[ci];
-          drawGlassButton(ctx, mainButtons, { id: 'k_' + ch, key: ch, label: ch, x: sx + ci * (kw + gap), y: sy, w: kw, h: kh, fs: 18, r: 10 }, 'main', now);
+          drawGlassButton(ctx, mainButtons, { id: 'k_' + ch, key: ch, label: ch, x: sx + ci * (kw + gap), y: sy, w: kw, h: kh, fs: 18, r: 12 }, 'main', now);
         }
       });
-      drawGlassButton(ctx, mainButtons, { id: 'k_SPC', label: 'SPACE', x: 98,  y: 326, w: 224, h: 44, fs: 15, r: 10 }, 'main', now);
-      drawGlassButton(ctx, mainButtons, { id: 'k_DEL', label: 'DEL',   x: 336, y: 326, w: 102, h: 44, fs: 15, r: 10 }, 'main', now);
-      drawGlassButton(ctx, mainButtons, { id: 'k_CLR', label: 'CLEAR', x: 452, y: 326, w: 100, h: 44, fs: 15, r: 10, danger: true }, 'main', now);
+      drawGlassButton(ctx, mainButtons, { id: 'k_SPC', label: 'SPACE', x: 98,  y: 326, w: 224, h: 44, fs: 15, r: 22 }, 'main', now);
+      drawGlassButton(ctx, mainButtons, { id: 'k_DEL', label: 'DEL',   x: 336, y: 326, w: 102, h: 44, fs: 15, r: 22 }, 'main', now);
+      drawGlassButton(ctx, mainButtons, { id: 'k_CLR', label: 'CLEAR', x: 452, y: 326, w: 100, h: 44, fs: 15, r: 22, danger: true }, 'main', now);
     }
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = inCooldown ? '#34d399' : 'rgba(203, 213, 225, 0.88)';
+    ctx.fillStyle = inCooldown ? '#34d399' : 'rgba(226, 232, 240, 0.78)';
     ctx.font = '600 12.5px Inter, sans-serif';
     ctx.fillText(
       inCooldown
@@ -548,28 +548,28 @@ export const SpatialOS = (() => {
     barButtons = [];
     barCtx.clearRect(0, 0, barCv.width, barCv.height);
 
-    barCtx.fillStyle = `rgba(10, 16, 28, ${clamp(glassA + 0.10, 0.60, 0.88).toFixed(2)})`;
-    roundRect(barCtx, 4, 4, barCv.width - 8, barCv.height - 8, 22);
+    barCtx.fillStyle = `rgba(22, 24, 30, ${clamp(glassA + 0.08, 0.62, 0.88).toFixed(2)})`;
+    roundRect(barCtx, 4, 4, barCv.width - 8, barCv.height - 8, 40);
     barCtx.fill();
-    barCtx.strokeStyle = moveMode ? 'rgba(52, 211, 153, 0.85)' : 'rgba(255, 255, 255, 0.24)';
-    barCtx.lineWidth = 2.4;
+    barCtx.strokeStyle = moveMode ? 'rgba(52, 211, 153, 0.85)' : 'rgba(255, 255, 255, 0.22)';
+    barCtx.lineWidth = 2.0;
     barCtx.stroke();
 
     const pctLabel = `${Math.round(glassA * 100)}%`;
     [
-      { id: 'bar_hmode',   label: isPanelHands ? 'Hands: Panel' : 'Hands: Obj', x: 12,  y: 14, w: 146, h: 60, fs: 15, r: 13, active: isPanelHands },
-      { id: 'bar_move',    label: moveMode ? 'Done Move' : 'Move',              x: 168, y: 14, w: 108, h: 60, fs: 15, r: 13, active: moveMode },
-      { id: 'bar_place',   label: 'Bring Here',                                 x: 286, y: 14, w: 120, h: 60, fs: 15, r: 13 },
-      { id: 'bar_opacity', label: `Glass ${pctLabel}`,                          x: 416, y: 14, w: 112, h: 60, fs: 15, r: 13 },
-      { id: 'bar_close',   label: 'Close',                                      x: 538, y: 14, w: 90,  h: 60, fs: 15, r: 13, danger: true }
+      { id: 'bar_hmode',   label: isPanelHands ? 'Hands: Panel' : 'Hands: Obj', x: 12,  y: 14, w: 146, h: 60, fs: 15, r: 30, active: isPanelHands },
+      { id: 'bar_move',    label: moveMode ? 'Done Move' : 'Move',              x: 168, y: 14, w: 108, h: 60, fs: 15, r: 30, active: moveMode },
+      { id: 'bar_place',   label: 'Bring Here',                                 x: 286, y: 14, w: 120, h: 60, fs: 15, r: 30 },
+      { id: 'bar_opacity', label: `Glass ${pctLabel}`,                          x: 416, y: 14, w: 112, h: 60, fs: 15, r: 30 },
+      { id: 'bar_close',   label: 'Close',                                      x: 538, y: 14, w: 90,  h: 60, fs: 15, r: 30, danger: true }
     ].forEach((b) => drawGlassButton(barCtx, barButtons, b, 'bar', now));
 
     if (cursor.surface === 'bar') drawCursorOnCanvas(barCtx, now);
     barTex.needsUpdate = true;
 
     backMat.opacity = clamp(glassA * 0.72, 0.30, 0.60);
-    stemMat.color.setHex(movingHi ? 0x34d399 : (isPanelHands ? 0x22d3ee : 0xfbbf24));
-    footMat.color.setHex(movingHi ? 0x34d399 : (isPanelHands ? 0x22d3ee : 0xfbbf24));
+    stemMat.color.setHex(movingHi ? 0x34d399 : (isPanelHands ? 0x38bdf8 : 0xfbbf24));
+    footMat.color.setHex(movingHi ? 0x34d399 : (isPanelHands ? 0x38bdf8 : 0xfbbf24));
 
     if (hoveredBtn && hoveredBtn.surface === 'main') {
       const bw = (hoveredBtn.w / cv.width) * PANEL_W;
@@ -581,7 +581,7 @@ export const SpatialOS = (() => {
       hoverPopMesh.position.y = by;
       hoverPopMesh.visible = true;
       const flashing = flashBtnId === hoveredBtn.id && now < flashUntil;
-      popMat.color.setHex(flashing ? 0x34d399 : 0x22d3ee);
+      popMat.color.setHex(flashing ? 0x34d399 : 0x38bdf8);
       popMat.opacity = flashing ? 0.30 : 0.14;
       targetPopZ = flashing ? -0.003 : 0.004;
     } else {
@@ -1052,7 +1052,6 @@ class HandGestureEngine {
     return this.d2(lm[0], lm[9]) >= 0.055 && area >= 0.0045;
   }
 
-  // Mutually Exclusive Finger Bitmask Classifier (with dedicated 👍 THUMBS_UP)
   classify(lm) {
     const w = lm[0];
     const palmSize = Math.max(0.05, this.d2(w, lm[9]));
@@ -1076,24 +1075,19 @@ class HandGestureEngine {
       palmSize, pinchRatio
     };
 
-    // 1. OK Pinch vs Regular Pinch
     if (pinchRatio < 0.42) {
       const okFanned = (mE && rE) || (mE && pE) || (rE && pE);
       return { ...base, g: okFanned ? 'OK_PINCH' : 'PINCH', cx: (lm[4].x + lm[8].x) * 0.5, cy: (lm[4].y + lm[8].y) * 0.5 };
     }
-    // 2. Open Palm
     if (iE && mE && rE && pE && tE && pinchRatio > 0.55) {
       return { ...base, g: 'OPEN_PALM' };
     }
-    // 3. Index Point
     if (iE && mC && rC && pC && pinchRatio > 0.52) {
       return { ...base, g: 'INDEX_POINT', cx: lm[8].x, cy: lm[8].y };
     }
-    // 4. Peace (V-Sign)
     if (iE && mE && rC && pC && pinchRatio > 0.50) {
       return { ...base, g: 'PEACE', cx: (lm[8].x + lm[12].x) * 0.5, cy: (lm[8].y + lm[12].y) * 0.5 };
     }
-    // 5. 👍 THUMBS UP (Strict upward thumb geometry + all 4 fingers curled -> distinct from FIST!)
     if (iC && mC && rC && pC && pinchRatio > 0.50) {
       const thumbUp = (
         lm[4].y < lm[3].y - palmSize * 0.13 &&
@@ -1104,7 +1098,6 @@ class HandGestureEngine {
       if (thumbUp) {
         return { ...base, g: 'THUMBS_UP', cx: lm[4].x, cy: lm[4].y };
       }
-      // 6. Closed Fist (4 fingers curled, thumb tucked down/sideways)
       return { ...base, g: 'FIST' };
     }
     return { ...base, g: 'IDLE' };
@@ -1268,10 +1261,6 @@ class HandGestureEngine {
       this.waitReleasePose = null;
     }
 
-    /* =======================================================================
-       GLOBAL HOST GESTURE: 👍 THUMBS UP (1.0s) -> WAKE AI VOICE + GREETING!
-       Works seamlessly in BOTH 🧊 OBJECT HANDS and 🪟 PANEL HANDS modes
-       ======================================================================= */
     if (pose === 'THUMBS_UP') {
       this.engaged = 'IDLE';
       this.startObj = null;
@@ -1293,7 +1282,7 @@ class HandGestureEngine {
         return;
       }
 
-      const fired = this.stepTimedHold('VOICE_WAKE', THUMBS_UP_HOLD_MS, thumbX, thumbY, '#22d3ee', '👍 START AI VOICE', now);
+      const fired = this.stepTimedHold('VOICE_WAKE', THUMBS_UP_HOLD_MS, thumbX, thumbY, '#38bdf8', '👍 START AI VOICE', now);
       if (fired) {
         playGlassClickFeedback(1180);
         this.thumbsUpCooldownUntil = now + THUMBS_UP_COOLDOWN_MS;
@@ -1304,9 +1293,6 @@ class HandGestureEngine {
       return;
     }
 
-    /* =======================================================================
-       MODE B: 🪟 PANEL HANDS (3D OBJECTS LOCKED OUT)
-       ======================================================================= */
     if (activeHandMode === 'PANEL' && STATE.arScreenOn) {
       this.engaged = 'IDLE';
       this.startObj = null;
@@ -1409,9 +1395,6 @@ class HandGestureEngine {
       return;
     }
 
-    /* =======================================================================
-       MODE A: 🧊 OBJECT HANDS (AR PANEL LOCKED OUT)
-       ======================================================================= */
     this.panelGrabbing = false;
     this.swipeTrail = [];
     SpatialOS.clearHoverAndCursor();
@@ -1558,7 +1541,6 @@ export async function toggleGestures() {
     return;
   }
 
-  // Silently unlock mobile speechSynthesis inside user click so 👍 Thumbs Up greeting plays smoothly!
   window.unlockVoiceAudio?.();
 
   if (STATE.mode === 'sim') {
@@ -1596,7 +1578,7 @@ function drawChargeRing(mapNorm) {
   ovCtx.save();
   ovCtx.beginPath();
   ovCtx.arc(cx, cy, 34, 0, Math.PI * 2);
-  ovCtx.fillStyle = 'rgba(6, 10, 20, 0.58)';
+  ovCtx.fillStyle = 'rgba(22, 24, 30, 0.65)';
   ovCtx.fill();
   ovCtx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
   ovCtx.lineWidth = 4;
@@ -1634,10 +1616,10 @@ export function drawOverlay2D() {
       STATE.lastTrackerRes.detected.forEach((m) => {
         ovCtx.beginPath();
         m.corners.forEach(([x, y], i) => { const [sx, sy] = mp(x, y); i ? ovCtx.lineTo(sx, sy) : ovCtx.moveTo(sx, sy); });
-        ovCtx.closePath(); ovCtx.strokeStyle = '#22d3ee'; ovCtx.lineWidth = 2; ovCtx.stroke();
+        ovCtx.closePath(); ovCtx.strokeStyle = '#38bdf8'; ovCtx.lineWidth = 2; ovCtx.stroke();
         const [bx, by] = mp((m.corners[0][0] + m.corners[2][0]) * 0.5, (m.corners[0][1] + m.corners[2][1]) * 0.5);
-        ovCtx.fillStyle = 'rgba(11,18,33,0.86)'; ovCtx.fillRect(bx - 13, by - 8, 26, 16);
-        ovCtx.fillStyle = '#67e8f9'; ovCtx.font = 'bold 10px "JetBrains Mono",monospace';
+        ovCtx.fillStyle = 'rgba(22,24,30,0.84)'; ovCtx.fillRect(bx - 13, by - 8, 26, 16);
+        ovCtx.fillStyle = '#bae6fd'; ovCtx.font = 'bold 10px "JetBrains Mono",monospace';
         ovCtx.textAlign = 'center'; ovCtx.textBaseline = 'middle'; ovCtx.fillText(`#${m.id}`, bx, by);
       });
     }
@@ -1676,7 +1658,7 @@ function drawSkeletons(mapNorm, alpha) {
       ovCtx.beginPath(); ovCtx.arc(px, py, (isPointTip || isThumbTip) ? 7.5 : (i === 4 || i === 8) ? 5 : 3.8, 0, Math.PI * 2);
       ovCtx.fillStyle = (isPointTip || isThumbTip) ? '#34d399' : (i === 4 || i === 8) ? '#ffffff' : col;
       ovCtx.fill();
-      ovCtx.strokeStyle = '#060a14'; ovCtx.lineWidth = 1.5; ovCtx.stroke();
+      ovCtx.strokeStyle = '#07080c'; ovCtx.lineWidth = 1.5; ovCtx.stroke();
     });
     ovCtx.globalAlpha = 1;
   });
