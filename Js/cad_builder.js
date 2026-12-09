@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { clamp, toast } from './state.js';
-import { initSculta, compileScultaToThree, exportScultaCAD } from './sculta_engine.js';
+import { initSculta, compileScultaToThree, exportScultaCAD, getLastScultaError } from './sculta_engine.js';
 
 let csgLibPromise = null;
 let stlExporterPromise = null;
@@ -16,7 +16,7 @@ export async function ensureScultaReady() {
 
 /**
  * Builds a watertight B-rep 3D mesh from a Sculta pipe script (`kind: 'sculta'`).
- * Falls back cleanly to a placeholder box if WASM fails or script is invalid.
+ * Surfaces real compilation errors via toast before falling back to a placeholder box.
  */
 export async function buildScultaMesh(spec, { color = '#22d3ee', wf = false } = {}) {
   const script = typeof spec === 'string' ? spec : (spec?.script || '');
@@ -33,6 +33,11 @@ export async function buildScultaMesh(spec, { color = '#22d3ee', wf = false } = 
   if (built && built.root) {
     built.root.userData.engine = 'sculta';
     return built;
+  }
+
+  const errMsg = getLastScultaError();
+  if (errMsg) {
+    toast(`Sculta compile error: ${errMsg.slice(0, 100)}`, 'warn');
   }
 
   // Safe fallback if script syntax failed or WASM unavailable
