@@ -15,6 +15,7 @@ import {
   launchAppleQuickLookUSDZ,
   parseText3D, localBlobCache, objectRuntimes,
   reconcileSceneObjects, addSceneObject, renderObjList, syncSlidersFromSelected,
+  reconcileSpatialPins, updateRoomScopeUI,
   updateModeButtons, updateVisibilityGate, drawCoverStereoEye,
   startARCam, startVRMode, switchToSim, setSimOrbit, setSimEdit, flipCam, toggleOverlay,
   updateCameraProjection, onResize,
@@ -500,6 +501,7 @@ function applyRoleAndDeviceUI() {
     window.selectDrawerTab('objects');
   }
   updateVisibilityGate(); updateModeButtons(); updateGazeDotsUI(); updateDepthUI();
+  updateRoomScopeUI();
   refreshInlineQR();
 }
 
@@ -551,6 +553,9 @@ function handleLocalBus(msg) {
         boardConfig: STATE.boardConfig,
         objects: serializableObjects(),
         scanMap: STATE.scanMap,
+        workspaceScope: STATE.workspaceScope,
+        roomGridOn: STATE.roomGridOn,
+        spatialPins: STATE.spatialPins,
         voiceHud: STATE.voiceHud || null
       });
     }
@@ -581,6 +586,24 @@ function applyRemoteRoomData(d, { silentBoardToast = false } = {}) {
       toast(`Board synced: ${(STATE.boardConfig.sheetW_mm / 10).toFixed(1)}×${(STATE.boardConfig.sheetH_mm / 10).toFixed(1)} cm (${STATE.boardConfig.markerCount} markers)`, 'ok');
     }
   }
+  if (d.workspaceScope === 'board' || d.workspaceScope === 'room') {
+    STATE.workspaceScope = d.workspaceScope;
+  }
+  if (typeof d.roomGridOn === 'boolean') {
+    STATE.roomGridOn = d.roomGridOn;
+  }
+  if (d.spatialPins) {
+    try {
+      const pins = typeof d.spatialPins === 'string' ? JSON.parse(d.spatialPins) : d.spatialPins;
+      if (Array.isArray(pins)) {
+        STATE.spatialPins = pins;
+        reconcileSpatialPins();
+      }
+    } catch (_) {}
+  }
+  updateRoomScopeUI();
+  updateVisibilityGate();
+
   if (d.scanMap) {
     const sm = typeof d.scanMap === 'string' ? JSON.parse(d.scanMap) : d.scanMap;
     if (sm && sm.updatedAt !== STATE.scanMap.updatedAt) { STATE.scanMap = sm; rebuildAnchorDots(); }
@@ -612,8 +635,9 @@ function flushRoomSync() {
   const objs = serializableObjects();
   const objectsStr = JSON.stringify(objs);
   const scanMapStr = JSON.stringify(STATE.scanMap);
+  const pinsStr = JSON.stringify(STATE.spatialPins || []);
   const boardSig = `${STATE.boardConfig.sheetW_mm}|${STATE.boardConfig.sheetH_mm}|${STATE.boardConfig.squareMM}|${STATE.boardConfig.markerMM}`;
-  const sig = `${STATE.roomCode}|${boardSig}|${objectsStr}|${scanMapStr}`;
+  const sig = `${STATE.roomCode}|${boardSig}|${STATE.workspaceScope}|${STATE.roomGridOn}|${objectsStr}|${scanMapStr}|${pinsStr}`;
   if (sig === lastSyncSignature) return;
 
   lastSyncSignature = sig;
@@ -622,10 +646,26 @@ function flushRoomSync() {
   const payload = {
     hostDeviceId: STATE.deviceId, hostName: STATE.deviceName,
     boardConfig: STATE.boardConfig, objects: objectsStr,
-    scanMap: scanMapStr, updatedAt: Date.now()
+    scanMap: scanMapStr,
+    workspaceScope: STATE.workspaceScope,
+    roomGridOn: STATE.roomGridOn,
+    spatialPins: pinsStr,
+    updatedAt: Date.now()
   };
   if (fbDb && STATE.userId) fbFns.setDoc(roomDocRef(STATE.roomCode), payload, { merge: true }).catch(() => {});
-  else if (localBus) localBus.postMessage({ type: 'room_sync', roomCode: STATE.roomCode, boardConfig: STATE.boardConfig, objects: objs, scanMap: STATE.scanMap, voiceHud: STATE.voiceHud || null });
+  else if (localBus) {
+    localBus.postMessage({
+      type: 'room_sync',
+      roomCode: STATE.roomCode,
+      boardConfig: STATE.boardConfig,
+      objects: objs,
+      scanMap: STATE.scanMap,
+      workspaceScope: STATE.workspaceScope,
+      roomGridOn: STATE.roomGridOn,
+      spatialPins: STATE.spatialPins,
+      voiceHud: STATE.voiceHud || null
+    });
+  }
 }
 
 function syncRoomState() {
@@ -699,7 +739,11 @@ async function createHostRoom() {
       await fbFns.setDoc(roomDocRef(code), {
         hostDeviceId: STATE.deviceId, hostName: STATE.deviceName,
         boardConfig: STATE.boardConfig, objects: JSON.stringify(serializableObjects()),
-        scanMap: JSON.stringify(STATE.scanMap), voiceHud: STATE.voiceHud || null, updatedAt: Date.now()
+        scanMap: JSON.stringify(STATE.scanMap),
+        workspaceScope: STATE.workspaceScope,
+        roomGridOn: STATE.roomGridOn,
+        spatialPins: JSON.stringify(STATE.spatialPins || []),
+        voiceHud: STATE.voiceHud || null, updatedAt: Date.now()
       });
       subscribeRoom(code);
       toast(`Host Room ${code} created!`, 'ok');
@@ -1378,10 +1422,8 @@ function animate(now) {
 
     if (runCharuco && !STATE.poseSoftLocked) {
       try {
-        // Non-blocking background worker dispatch
         tracker.dispatchFrame(camVideo, STATE.fovDeg);
 
-        // Consume latest completed worker result (if ready)
         const res = tracker.consumeResult();
         if (res) {
           const szChg = res.w > 0 && (res.w !== STATE.lastTrackerRes.w || res.h !== STATE.lastTrackerRes.h);
@@ -1484,6 +1526,8 @@ function bootApp() {
     onResize();
     applyBoardConfig(STATE.boardConfig, { broadcast: false });
     addSceneObject({ name: 'Gyro-Core', kind: 'preset', modelId: 'gyro', color: '#22d3ee' }, true);
+    reconcileSpatialPins();
+    updateRoomScopeUI();
     renderRadarSVG();
     updateVisibilityGate();
     updateModeButtons();
