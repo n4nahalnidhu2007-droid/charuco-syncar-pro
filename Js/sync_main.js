@@ -29,6 +29,7 @@ import { DepthOcclusion } from './depth_occlusion.js';
 import { AIDepthEngine } from './ai_depth.js';
 import { WebXRStudio } from './webxr.js';
 import { VoiceAI } from './voice_ai.js';
+import { RoomMapper } from './room_mapper.js';
 
 MODE_NAMES.xr = 'ARCore XR';
 MODE_NAMES.ios_xr = 'Spatial XR';
@@ -553,6 +554,7 @@ function handleLocalBus(msg) {
         boardConfig: STATE.boardConfig,
         objects: serializableObjects(),
         scanMap: STATE.scanMap,
+        roomMap: RoomMapper.exportRoomMap(),
         workspaceScope: STATE.workspaceScope,
         roomGridOn: STATE.roomGridOn,
         spatialPins: STATE.spatialPins,
@@ -601,6 +603,12 @@ function applyRemoteRoomData(d, { silentBoardToast = false } = {}) {
       }
     } catch (_) {}
   }
+  if (d.roomMap) {
+    try {
+      const rm = typeof d.roomMap === 'string' ? JSON.parse(d.roomMap) : d.roomMap;
+      if (rm) RoomMapper.importRoomMap(rm);
+    } catch (_) {}
+  }
   updateRoomScopeUI();
   updateVisibilityGate();
 
@@ -636,8 +644,10 @@ function flushRoomSync() {
   const objectsStr = JSON.stringify(objs);
   const scanMapStr = JSON.stringify(STATE.scanMap);
   const pinsStr = JSON.stringify(STATE.spatialPins || []);
+  const roomMapObj = RoomMapper.exportRoomMap();
+  const roomMapStr = JSON.stringify(roomMapObj);
   const boardSig = `${STATE.boardConfig.sheetW_mm}|${STATE.boardConfig.sheetH_mm}|${STATE.boardConfig.squareMM}|${STATE.boardConfig.markerMM}`;
-  const sig = `${STATE.roomCode}|${boardSig}|${STATE.workspaceScope}|${STATE.roomGridOn}|${objectsStr}|${scanMapStr}|${pinsStr}`;
+  const sig = `${STATE.roomCode}|${boardSig}|${STATE.workspaceScope}|${STATE.roomGridOn}|${objectsStr}|${scanMapStr}|${pinsStr}|${roomMapObj.updatedAt}`;
   if (sig === lastSyncSignature) return;
 
   lastSyncSignature = sig;
@@ -647,6 +657,7 @@ function flushRoomSync() {
     hostDeviceId: STATE.deviceId, hostName: STATE.deviceName,
     boardConfig: STATE.boardConfig, objects: objectsStr,
     scanMap: scanMapStr,
+    roomMap: roomMapStr,
     workspaceScope: STATE.workspaceScope,
     roomGridOn: STATE.roomGridOn,
     spatialPins: pinsStr,
@@ -660,6 +671,7 @@ function flushRoomSync() {
       boardConfig: STATE.boardConfig,
       objects: objs,
       scanMap: STATE.scanMap,
+      roomMap: roomMapObj,
       workspaceScope: STATE.workspaceScope,
       roomGridOn: STATE.roomGridOn,
       spatialPins: STATE.spatialPins,
@@ -740,6 +752,7 @@ async function createHostRoom() {
         hostDeviceId: STATE.deviceId, hostName: STATE.deviceName,
         boardConfig: STATE.boardConfig, objects: JSON.stringify(serializableObjects()),
         scanMap: JSON.stringify(STATE.scanMap),
+        roomMap: JSON.stringify(RoomMapper.exportRoomMap()),
         workspaceScope: STATE.workspaceScope,
         roomGridOn: STATE.roomGridOn,
         spatialPins: JSON.stringify(STATE.spatialPins || []),
@@ -1353,6 +1366,8 @@ function stepSceneObjects(dt, now) {
     selectionRing.scale.setScalar(clamp(selRt.disp.sc, 0.5, 2.0) * (1 + Math.sin(now * 0.006) * 0.06));
   }
 
+  RoomMapper.updateVisibility();
+
   if (VoiceAI.is3DChatActive?.()) {
     try { VoiceAI.update3DChat(safeDt, now); } catch (_) {}
   }
@@ -1523,6 +1538,10 @@ function bootApp() {
     if ($('lobby-dev-id-tag')) $('lobby-dev-id-tag').textContent = `ID: ${STATE.deviceId.slice(-6).toUpperCase()}`;
     mountHybridDepthUI();
     VoiceAI.init();
+    RoomMapper.mountUI(
+      () => camVideo,
+      () => (renderer.xr.isPresenting ? renderer.xr.getCamera() : camera)
+    );
     onResize();
     applyBoardConfig(STATE.boardConfig, { broadcast: false });
     addSceneObject({ name: 'Gyro-Core', kind: 'preset', modelId: 'gyro', color: '#22d3ee' }, true);
