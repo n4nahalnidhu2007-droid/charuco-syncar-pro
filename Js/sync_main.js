@@ -8,7 +8,7 @@ import {
   printExactBoard, tracker, applyBoardConfig
 } from './charuco.js';
 import {
-  stereoVidCanvas, stereoVidCtx, camVideo, renderer, scene, camera, stereoCam, controls,
+  ovCanvas, ovCtx, stereoVidCanvas, stereoVidCtx, camVideo, renderer, scene, camera, stereoCam, controls,
   anchorGroup, selectionRing, handJointMat,
   isIOSDevice, isIOSSpatialActive, startIOSSpatialXR, stopIOSSpatialXR,
   resetIOSGyroHold, recordIOSGyroAnchor, applyIOSGyroHold, getIOSGyroHoldStatus,
@@ -30,9 +30,13 @@ import { AIDepthEngine } from './ai_depth.js';
 import { WebXRStudio } from './webxr.js';
 import { VoiceAI } from './voice_ai.js';
 import { RoomMapper } from './room_mapper.js';
+import { TEACHING_MODELS_META } from './teaching_models.js';
+import { TeachingHUD } from './teaching_hud.js';
 
 MODE_NAMES.xr = 'ARCore XR';
 MODE_NAMES.ios_xr = 'Spatial XR';
+
+hooks.onSelectionSynced = (sel) => TeachingHUD.syncFromSelected(sel);
 
 function setBtnLabel(el, text) {
   if (!el) return;
@@ -503,6 +507,7 @@ function applyRoleAndDeviceUI() {
   }
   updateVisibilityGate(); updateModeButtons(); updateGazeDotsUI(); updateDepthUI();
   updateRoomScopeUI();
+  TeachingHUD.syncFromSelected(getSelectedObj());
   refreshInlineQR();
 }
 
@@ -553,6 +558,8 @@ function handleLocalBus(msg) {
         roomCode: STATE.roomCode,
         boardConfig: STATE.boardConfig,
         objects: serializableObjects(),
+        selectedId: STATE.selectedId,
+        teachingState: TeachingHUD.exportSyncState(),
         scanMap: STATE.scanMap,
         roomMap: RoomMapper.exportRoomMap(),
         workspaceScope: STATE.workspaceScope,
@@ -609,6 +616,12 @@ function applyRemoteRoomData(d, { silentBoardToast = false } = {}) {
       if (rm) RoomMapper.importRoomMap(rm);
     } catch (_) {}
   }
+  if (d.teachingState) {
+    try {
+      const ts = typeof d.teachingState === 'string' ? JSON.parse(d.teachingState) : d.teachingState;
+      if (ts) TeachingHUD.applyRemoteState(ts);
+    } catch (_) {}
+  }
   updateRoomScopeUI();
   updateVisibilityGate();
 
@@ -620,7 +633,9 @@ function applyRemoteRoomData(d, { silentBoardToast = false } = {}) {
     const arr = typeof d.objects === 'string' ? JSON.parse(d.objects) : d.objects;
     if (Array.isArray(arr)) {
       STATE.objects = arr.slice(0, MAX_OBJECTS);
-      if (STATE.objects.length && !STATE.objects.some((o) => o.id === STATE.selectedId)) {
+      if (d.selectedId && STATE.objects.some((o) => o.id === d.selectedId)) {
+        STATE.selectedId = d.selectedId;
+      } else if (STATE.objects.length && !STATE.objects.some((o) => o.id === STATE.selectedId)) {
         STATE.selectedId = STATE.objects[0].id;
       }
       reconcileSceneObjects();
@@ -644,10 +659,12 @@ function flushRoomSync() {
   const objectsStr = JSON.stringify(objs);
   const scanMapStr = JSON.stringify(STATE.scanMap);
   const pinsStr = JSON.stringify(STATE.spatialPins || []);
+  const teachObj = TeachingHUD.exportSyncState();
+  const teachStr = JSON.stringify(teachObj);
   const roomMapObj = RoomMapper.exportRoomMap();
   const roomMapStr = JSON.stringify(roomMapObj);
   const boardSig = `${STATE.boardConfig.sheetW_mm}|${STATE.boardConfig.sheetH_mm}|${STATE.boardConfig.squareMM}|${STATE.boardConfig.markerMM}`;
-  const sig = `${STATE.roomCode}|${boardSig}|${STATE.workspaceScope}|${STATE.roomGridOn}|${objectsStr}|${scanMapStr}|${pinsStr}|${roomMapObj.updatedAt}`;
+  const sig = `${STATE.roomCode}|${boardSig}|${STATE.workspaceScope}|${STATE.roomGridOn}|${STATE.selectedId}|${teachStr}|${objectsStr}|${scanMapStr}|${pinsStr}|${roomMapObj.updatedAt}`;
   if (sig === lastSyncSignature) return;
 
   lastSyncSignature = sig;
@@ -656,6 +673,8 @@ function flushRoomSync() {
   const payload = {
     hostDeviceId: STATE.deviceId, hostName: STATE.deviceName,
     boardConfig: STATE.boardConfig, objects: objectsStr,
+    selectedId: STATE.selectedId || null,
+    teachingState: teachStr,
     scanMap: scanMapStr,
     roomMap: roomMapStr,
     workspaceScope: STATE.workspaceScope,
@@ -670,6 +689,8 @@ function flushRoomSync() {
       roomCode: STATE.roomCode,
       boardConfig: STATE.boardConfig,
       objects: objs,
+      selectedId: STATE.selectedId || null,
+      teachingState: teachObj,
       scanMap: STATE.scanMap,
       roomMap: roomMapObj,
       workspaceScope: STATE.workspaceScope,
@@ -751,6 +772,8 @@ async function createHostRoom() {
       await fbFns.setDoc(roomDocRef(code), {
         hostDeviceId: STATE.deviceId, hostName: STATE.deviceName,
         boardConfig: STATE.boardConfig, objects: JSON.stringify(serializableObjects()),
+        selectedId: STATE.selectedId || null,
+        teachingState: JSON.stringify(TeachingHUD.exportSyncState()),
         scanMap: JSON.stringify(STATE.scanMap),
         roomMap: JSON.stringify(RoomMapper.exportRoomMap()),
         workspaceScope: STATE.workspaceScope,
@@ -835,6 +858,7 @@ async function leaveRoomToLobby() {
   if (qrModalEl) qrModalEl.style.display = 'none';
   renderRejoinLastRoomBar();
   $('entry-lobby').style.display = 'flex';
+  TeachingHUD.syncFromSelected(null);
   toast('Returned to Room Lobby', 'warn');
 }
 window.addEventListener('pagehide', cleanupPresence);
@@ -1186,8 +1210,17 @@ if (swBox) {
 }
 
 document.querySelectorAll('.preset-add').forEach((b) => b.addEventListener('click', () => {
-  const names = { gyro: 'Gyro-Core', pavilion: 'Pavilion', atom: 'Solar Atom', drone: 'Cyber Drone' };
-  addSceneObject({ kind: 'preset', modelId: b.dataset.preset, name: names[b.dataset.preset] || 'Model' });
+  const id = b.dataset.preset;
+  const meta = TEACHING_MODELS_META[id];
+  const legacyNames = { gyro: 'Gyro-Core', pavilion: 'Pavilion', atom: 'Solar Atom', drone: 'Cyber Drone' };
+  const defaultColors = { motor: '#38bdf8', heart: '#fb7185', building: '#22d3ee', gyro: '#22d3ee' };
+  addSceneObject({
+    kind: 'preset',
+    modelId: id,
+    name: meta ? meta.name : (legacyNames[id] || 'Model'),
+    color: defaultColors[id] || '#22d3ee',
+    spin: !meta
+  });
 }));
 bind('btn-text3d', 'click', () => {
   const inp = $('inp-text3d'), p = parseText3D(inp.value);
@@ -1331,15 +1364,20 @@ bind('btn-gaze-dwell', 'click', () => {
 });
 
 /* =========================================================================
-   4. SHARED SCENE OBJECT STEPPER + ISOLATED 3D FLOATING VOICE CHAT + LOOP
+   4. SHARED SCENE OBJECT STEPPER + TEACHING SIMULATION + CALLOUTS + LOOP
    ========================================================================= */
 const lerpDeg = (cur, tgt, k) => cur + (((tgt - cur + 540) % 360) - 180) * k;
+let activeTeachingRuntime = null;
 
 function stepSceneObjects(dt, now) {
   const safeDt = Math.min(0.05, Math.max(0.001, dt || 0.016));
   const k = 1 - Math.exp(-14 * safeDt);
   const kEx = 1 - Math.exp(-9 * safeDt);
   let selRt = null;
+  activeTeachingRuntime = null;
+
+  const teachSim = TeachingHUD.getState();
+  const stepDelta = TeachingHUD.consumeStepDelta();
 
   for (const o of STATE.objects) {
     const rt = objectRuntimes.get(o.id); if (!rt) continue;
@@ -1359,7 +1397,25 @@ function stepSceneObjects(dt, now) {
     rt.pivot.scale.setScalar(d.sc);
     for (const a of rt.anim) { a.m.rotation.x += a.sx * safeDt; a.m.rotation.y += a.sy * safeDt; a.m.rotation.z += a.sz * safeDt; }
     for (const m of rt.exp) m.position.copy(m.userData.rest).addScaledVector(m.userData.exp, d.ex);
-    if (o.id === STATE.selectedId) selRt = rt;
+
+    if (rt.teaching) {
+      rt.teaching.setLayers({ shell: teachSim.showShell, flow: teachSim.showFlow });
+      rt.teaching.update(safeDt, {
+        playing: teachSim.playing,
+        slowMo: teachSim.slowMo,
+        speed: teachSim.speed,
+        explode: d.ex,
+        stepDelta: o.id === STATE.selectedId ? stepDelta : 0
+      });
+    }
+
+    if (o.id === STATE.selectedId) {
+      selRt = rt;
+      if (rt.teaching && o.vis !== false) {
+        activeTeachingRuntime = rt.teaching;
+        TeachingHUD.setPhaseText(rt.teaching.getPhase());
+      }
+    }
   }
 
   if (selRt && selectionRing.visible) {
@@ -1426,8 +1482,8 @@ function animate(now) {
     STATE.currentAzimuthDeg = (((Math.atan2(camera.position.x, camera.position.z) * 180) / Math.PI) + 360) % 360;
     if (STATE.gesturesOn && isHost()) {
       try { handEngine.run(camVideo, now); } catch (_) {}
-      try { drawOverlay2D(); } catch (_) {}
     }
+    try { drawOverlay2D(); } catch (_) {}
   } else if (isARTrackingMode()) {
     const runHands = STATE.gesturesOn && isHost() && (frameIdx % 2 === 1);
     const runCharuco = !STATE.gesturesOn || (frameIdx % 2 === 0);
@@ -1458,7 +1514,6 @@ function animate(now) {
           }
         }
 
-        // Boardless Viewer Visual Relocalization when ChArUco board is out of view
         if (now - STATE.lastLockTime > 320) {
           RoomMapper.tickRelocalization(camVideo, now, (relocPose) => {
             STATE.arLocked = true;
@@ -1509,6 +1564,13 @@ function animate(now) {
 
   stepSceneObjects(dt, now);
 
+  if (activeTeachingRuntime && anchorGroup.visible && STATE.mode !== 'vr') {
+    try {
+      camera.updateMatrixWorld();
+      TeachingHUD.drawCallouts2D(ovCtx, ovCanvas, activeTeachingRuntime, camera, anchorGroup.visible);
+    } catch (_) {}
+  }
+
   try {
     SpatialOS.updateGaze(now);
     SpatialOS.updateSmooth(dt);
@@ -1548,6 +1610,7 @@ function bootApp() {
     if ($('inp-lobby-name')) $('inp-lobby-name').value = STATE.deviceName;
     if ($('lobby-dev-id-tag')) $('lobby-dev-id-tag').textContent = `ID: ${STATE.deviceId.slice(-6).toUpperCase()}`;
     mountHybridDepthUI();
+    TeachingHUD.mountUI();
     VoiceAI.init();
     RoomMapper.mountUI(
       () => camVideo,
@@ -1555,7 +1618,7 @@ function bootApp() {
     );
     onResize();
     applyBoardConfig(STATE.boardConfig, { broadcast: false });
-    addSceneObject({ name: 'Gyro-Core', kind: 'preset', modelId: 'gyro', color: '#22d3ee' }, true);
+    addSceneObject({ name: '2-Stroke Engine', kind: 'preset', modelId: 'motor', color: '#38bdf8', spin: false }, true);
     reconcileSpatialPins();
     updateRoomScopeUI();
     renderRadarSVG();
