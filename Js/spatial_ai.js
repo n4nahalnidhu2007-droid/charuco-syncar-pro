@@ -10,8 +10,16 @@ import {
   ensureCameraRunning, stopCameraStream, applySimCameraPip,
   rotateObjectCameraRelative, bakeAutoSpinIfNeeded, updateEditHintPill
 } from './scene3d.js';
+import { palmWheel } from './palm_wheel.js';
 
 const PAGE_TITLES = ['Controls', 'Teaching Spawn', '3D Keyboard'];
+
+const STAGE_TEACHING_MODELS = [
+  { modelId: 'motor',    name: '2-Stroke Engine', color: '#38bdf8' },
+  { modelId: 'heart',    name: 'Beating Heart',   color: '#fb7185' },
+  { modelId: 'building', name: 'Smart Tower',     color: '#22d3ee' }
+];
+let stageModelIdx = 0;
 
 /* =========================================================================
    FORGIVING TIMINGS, 1€ CURSOR FILTER & MAGNETIC SNAP CONSTANTS
@@ -32,7 +40,7 @@ const MAGNETIC_PAD_PX        = 16;
 const REPEATABLE_BTNS        = new Set(['rotL', 'rotR', 'scDn', 'scUp', 'cmp_rotL', 'cmp_rotR', 'cmp_scDn', 'cmp_scUp']);
 const OPACITY_PRESETS        = [0.54, 0.68, 0.82];
 
-// Auto-routed interaction state: 'AUTO' resolves per-frame to 'PANEL' or 'OBJECT'
+// Auto-routed interaction state: resolves per-frame to 'PANEL' or 'OBJECT'
 let activeRoute = 'OBJECT';
 
 class OneEuro1D {
@@ -107,6 +115,83 @@ function getActiveRenderCam() {
     return (xrCam && xrCam.cameras && xrCam.cameras.length > 0) ? xrCam.cameras[0] : xrCam;
   }
   return camera;
+}
+
+/* =========================================================================
+   PALM WHEEL STAGE ACTIONS & DYNAMIC TAB 6 TOGGLE
+   ========================================================================= */
+function handlePalmWheelAction(sliceId) {
+  if (!isHost()) return;
+  if (sliceId === 'voice') {
+    window.startVoiceAIFromGesture?.();
+    toast('🎤 Palm Wheel: Voice AI Active', 'ok');
+    return;
+  }
+  if (sliceId === 'explode') {
+    const sel = getSelectedObj();
+    if (sel) {
+      sel.ex = sel.ex > 0.5 ? 0 : 1;
+      syncSlidersFromSelected();
+      hooks.syncRoomState();
+      toast(sel.ex > 0.5 ? `💥 Exploded: ${sel.name}` : `🧩 Assembled: ${sel.name}`, 'ok');
+    } else {
+      toast('No 3D model selected to explode', 'warn');
+    }
+    return;
+  }
+  if (sliceId === 'panel') {
+    toggleARScreen();
+    return;
+  }
+  if (sliceId === 'model') {
+    stageModelIdx = (stageModelIdx + 1) % STAGE_TEACHING_MODELS.length;
+    const target = STAGE_TEACHING_MODELS[stageModelIdx];
+    const existing = STATE.objects.find((o) => o.modelId === target.modelId);
+    if (existing) {
+      STATE.selectedId = existing.id;
+      syncSlidersFromSelected();
+      hooks.syncRoomState();
+      toast(`⚙️ Switched to ${existing.name}`, 'ok');
+    } else {
+      addSceneObject({
+        kind: 'preset',
+        modelId: target.modelId,
+        name: target.name,
+        color: target.color,
+        spin: false
+      });
+      toast(`⚙️ Loaded ${target.name}`, 'ok');
+    }
+  }
+}
+
+function ensurePalmWheelToggleUI() {
+  const pane = $('pane-vision');
+  if (!pane || $('btn-palm-wheel-toggle')) return;
+
+  const btn = document.createElement('button');
+  btn.id = 'btn-palm-wheel-toggle';
+  btn.type = 'button';
+  btn.className = 'btn';
+  btn.style.cssText = 'width:100%;margin-top:8px;';
+  const syncLabel = () => {
+    btn.textContent = `🖐️ Palm Wheel: ${STATE.palmWheelOn ? 'ON' : 'OFF'}`;
+    btn.classList.toggle('active', Boolean(STATE.palmWheelOn));
+  };
+  btn.addEventListener('click', () => {
+    STATE.palmWheelOn = !STATE.palmWheelOn;
+    if (!STATE.palmWheelOn) palmWheel.reset();
+    syncLabel();
+    toast(`Palm-Anchored Quick Wheel: ${STATE.palmWheelOn ? 'ON' : 'OFF'}`, 'info');
+  });
+  syncLabel();
+
+  const anchorBtn = $('btn-panel-gestures');
+  if (anchorBtn && anchorBtn.parentElement) {
+    anchorBtn.parentElement.insertBefore(btn, anchorBtn.nextSibling);
+  } else {
+    pane.appendChild(btn);
+  }
 }
 
 /* =========================================================================
@@ -221,7 +306,7 @@ export const SpatialOS = (() => {
 
   let hoveredBtn = null;
   let hoveringTitlebar = false;
-  let hoverSource = 'none'; // 'hand' | 'gaze' | 'none'
+  let hoverSource = 'none';
   let holdBtnId = null;
   let holdElapsedMs = 0;
   let lastHoldTickTs = 0;
@@ -237,7 +322,6 @@ export const SpatialOS = (() => {
     dragging: false, pointingActive: false, lastValidHandTs: 0, lastDrawTs: 0, dirty: true
   };
 
-  // Direct touch: 1-finger drag + 2-finger pinch resize + gaze-tap confirm
   const activePointers = new Map();
   let touchDown = null;
   let touchDragPanel = false;
@@ -386,11 +470,9 @@ export const SpatialOS = (() => {
     _toPanelW.divideScalar(dist);
 
     const angleRad = Math.acos(clamp(_camFwdW.dot(_toPanelW), -1, 1));
-    // Glide back smoothly if panel drifts > 22° outside view
     if (angleRad > 0.384) {
       placeInFrontOfViewer(true);
     } else {
-      // Gently face viewer yaw while keeping roll strictly level
       _camLocal.copy(_camPosW);
       currentParent.worldToLocal(_camLocal);
       const fx = _camLocal.x - targetPos.x;
@@ -560,7 +642,6 @@ export const SpatialOS = (() => {
     ctx.stroke();
 
     if (isCompact) {
-      // Sleek 1-Row Floating Action Pill
       [
         { id: 'cmp_rotL', label: '↺', x: 18,  y: 78, w: 92,  h: 260, fs: 40, r: 24 },
         { id: 'cmp_rotR', label: '↻', x: 120, y: 78, w: 92,  h: 260, fs: 40, r: 24 },
@@ -642,7 +723,7 @@ export const SpatialOS = (() => {
       ctx.fillStyle = 'rgba(226, 232, 240, 0.80)';
       ctx.font = '600 12.5px Inter, sans-serif';
       ctx.fillText(
-        'Aim / Point / Tap · 🤏 Quick-Pinch = Click · Drag Title = Move · 2-Finger = Resize',
+        'Aim / Tap · 🤏 Pinch = Click · 🖐️ Open Palm = Quick Wheel · 2-Finger = Resize',
         cv.width * 0.5, 390
       );
     }
@@ -721,7 +802,6 @@ export const SpatialOS = (() => {
     const py = (1 - h.uv.y) * hPx;
     const list = isMain ? mainButtons : barButtons;
 
-    // 16px Magnetic Snap to nearest button
     let bestBtn = null, bestDist = Infinity;
     for (const b of list) {
       if (px >= b.x - MAGNETIC_PAD_PX && px <= b.x + b.w + MAGNETIC_PAD_PX &&
@@ -879,7 +959,6 @@ export const SpatialOS = (() => {
     return triggerButton(hoveredBtn);
   }
 
-  // Direct Touch: 1-finger tap / titlebar drag + 2-finger pinch resize + Gaze-Tap confirm
   glCanvas.addEventListener('pointerdown', (e) => {
     if (!STATE.arScreenOn || !root.visible || !isHost()) return;
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -964,7 +1043,7 @@ export const SpatialOS = (() => {
   glCanvas.addEventListener('pointerup', onTouchEnd);
   glCanvas.addEventListener('pointercancel', onTouchEnd);
 
-  function syncGazeReticleVisual(now) {
+  function syncGazeReticleVisual() {
     const prog = (hoverSource === 'gaze' && hoveredBtn && STATE.gazeDwellOn)
       ? clamp(holdElapsedMs / BTN_CLICK_HOLD_MS, 0, 1)
       : 0;
@@ -986,7 +1065,6 @@ export const SpatialOS = (() => {
     const handStale = !cursor.pointingActive || (now - cursor.lastValidHandTs) > NO_HAND_WATCHDOG_MS;
     if (handStale) {
       cursor.pointingActive = false;
-      // Fallback to Phone-Aim / Head-Gaze center raycast
       if (STATE.gazeDwellOn || STATE.gazePinchOn) {
         const gazeHit = hitTestRayNDC(0, 0);
         applyAimHit(gazeHit, 'gaze', now);
@@ -995,14 +1073,13 @@ export const SpatialOS = (() => {
       }
     }
 
-    syncGazeReticleVisual(now);
+    syncGazeReticleVisual();
 
     const allowDwell = (hoverSource === 'hand') || (hoverSource === 'gaze' && STATE.gazeDwellOn);
     const inCooldown = now < globalCooldownUntil;
 
     if (allowDwell && hoveredBtn && !cursor.dragging && !moveMode && !touchDragPanel) {
       if (latchedBtnId === hoveredBtn.id) {
-        // Hold-to-repeat for Rot / Scale buttons
         if (REPEATABLE_BTNS.has(hoveredBtn.id) && now >= nextRepeatAt) {
           triggerButton(hoveredBtn, true);
         }
@@ -1121,7 +1198,7 @@ hooks.updateGazeDotsUI = updateGazeDotsUI;
 hooks.toggleARScreen = toggleARScreen;
 
 /* =========================================================================
-   2. ZERO-SWITCH AUTO-ROUTING HAND GESTURE ENGINE + 👍 THUMBS UP VOICE WAKE
+   2. ZERO-SWITCH AUTO-ROUTING HAND GESTURE ENGINE + PALM WHEEL + 👍 VOICE WAKE
    ========================================================================= */
 const HAND_CONNS = [
   [0, 1], [1, 2], [2, 3], [3, 4],
@@ -1138,6 +1215,7 @@ export function setGestHUD(txt, pct, showProg) {
 }
 
 export function updateHandAIUI() {
+  ensurePalmWheelToggleUI();
   const b = $('hand-ai-badge');
   if (b) {
     b.textContent = STATE.handLoading ? 'Loading…' : (STATE.gesturesOn ? STATE.handAiState : 'Off');
@@ -1147,6 +1225,21 @@ export function updateHandAIUI() {
   if ($('gest-hud')) $('gest-hud').style.display = (STATE.gesturesOn && (STATE.mode === 'ar' || STATE.mode === 'sim')) ? 'flex' : 'none';
   if ($('btn-panel-gestures')) $('btn-panel-gestures').textContent = STATE.handLoading ? 'Loading AI…' : (STATE.gesturesOn ? 'Disable Hand Gestures' : 'Enable Hand Gestures');
   updateEditHintPill();
+}
+
+function getCanvasMapNorm() {
+  const cw = ovCanvas.width || window.innerWidth;
+  const ch = ovCanvas.height || window.innerHeight;
+  const mir = STATE.facing === 'user';
+  if (STATE.mode === 'ar') {
+    const vw = STATE.lastTrackerRes.w || camVideo.videoWidth || cw;
+    const vh = STATE.lastTrackerRes.h || camVideo.videoHeight || ch;
+    const cs = Math.max(cw / vw, ch / vh);
+    const ox = (cw - vw * cs) * 0.5;
+    const oy = (ch - vh * cs) * 0.5;
+    return (nx, ny) => [(mir ? 1 - nx : nx) * vw * cs + ox, ny * vh * cs + oy];
+  }
+  return (nx, ny) => [(mir ? 1 - nx : nx) * cw, ny * ch];
 }
 
 class HandGestureEngine {
@@ -1200,7 +1293,7 @@ class HandGestureEngine {
         this.lm = await vision.HandLandmarker.createFromOptions(fs, { ...opts, baseOptions: { modelAssetPath: url, delegate: 'CPU' } });
       }
       STATE.handLoading = false;
-      toast('Hand Gestures Ready — Auto-Routing ON!', 'ok');
+      toast('Hand Gestures + 🖐️ Palm Wheel Ready!', 'ok');
       return true;
     } catch (_) {
       STATE.handLoading = false;
@@ -1220,13 +1313,14 @@ class HandGestureEngine {
     this.panelGrabbing = false;
     this.clearHold();
     this.swipeTrail = [];
+    palmWheel.reset();
     STATE.poseSoftLocked = false;
     STATE.lastHandLandmarks = [];
     handOcclGroup.visible = false;
     SpatialOS.clearHoverAndCursor();
     SpatialOS.setDraggingVisual(false);
     highlightGestureCard(null);
-    setGestHUD('AUTO-ROUTE: SHOW HAND', 0, false);
+    setGestHUD('SHOW HAND · 🖐️ OPEN PALM = WHEEL', 0, false);
   }
 
   clearHold() {
@@ -1409,16 +1503,18 @@ class HandGestureEngine {
       this.stableCand = 'IDLE'; this.stablePose = 'IDLE'; this.prevPose = 'IDLE';
       this.engaged = 'IDLE'; this.startObj = null; this.panelGrabbing = false;
       this.waitReleasePose = null; this.swipeTrail = []; this.clearHold();
+      palmWheel.update({ lm: null, enabled: STATE.palmWheelOn, now });
       STATE.poseSoftLocked = false;
       SpatialOS.setDraggingVisual(false);
       highlightGestureCard(null);
-      setGestHUD('AUTO-ROUTE: NO HAND', 0, false);
+      setGestHUD('NO HAND · 🖐️ OPEN PALM = WHEEL', 0, false);
       return;
     }
     STATE.lastHandSeenTs = now;
 
     const mir = STATE.facing === 'user';
     const h0 = this.classify(hands[0]);
+    const handedness0 = res?.handedness?.[0]?.[0]?.categoryName || '';
     let rawDet = h0.g, rx = h0.cx, ry = h0.cy, rd = 0, palmSize = h0.palmSize;
     let tipX = h0.ix, tipY = h0.iy, palmX = h0.px, palmY = h0.py, thumbX = h0.tx, thumbY = h0.ty;
 
@@ -1450,6 +1546,32 @@ class HandGestureEngine {
         return;
       }
       this.waitReleasePose = null;
+    }
+
+    // 0) PALM-ANCHORED 4-SLICE RADIAL QUICK WHEEL (HCI 2.0 STAGE HERO)
+    if (STATE.palmWheelOn && !this.panelGrabbing) {
+      const wheelState = palmWheel.update({
+        lm: hands[0],
+        handedness: handedness0,
+        pose,
+        justPinched,
+        mirrored: mir,
+        enabled: STATE.palmWheelOn,
+        mapNorm: getCanvasMapNorm(),
+        now,
+        onTrigger: handlePalmWheelAction
+      });
+      if (wheelState.active) {
+        this.engaged = 'IDLE'; this.startObj = null; STATE.poseSoftLocked = false;
+        SpatialOS.clearHoverAndCursor();
+        highlightGestureCard('PALM');
+        setGestHUD(wheelState.statusText, wheelState.progress, wheelState.charging);
+        return;
+      }
+      if (wheelState.charging) {
+        highlightGestureCard('PALM');
+        setGestHUD(wheelState.statusText, wheelState.progress, true);
+      }
     }
 
     // Global 👍 Thumbs Up → Voice AI Wake
@@ -1485,7 +1607,6 @@ class HandGestureEngine {
 
     // ZERO-SWITCH SPATIAL AUTO-ROUTING
     if (STATE.arScreenOn) {
-      // 1) Quick-Pinch Confirm on any hovered/gaze-hovered button
       if (justPinched && STATE.gazePinchOn && SpatialOS.hasHoverButton()) {
         const lbl = SpatialOS.getHoveredButtonLabel();
         if (SpatialOS.triggerHoveredNow()) {
@@ -1496,7 +1617,6 @@ class HandGestureEngine {
         }
       }
 
-      // 2) Continue dragging panel if already grabbing
       if (this.panelGrabbing && (pose === 'OK_PINCH' || pose === 'PINCH')) {
         activeRoute = 'PANEL';
         const dx = (palmX - this.lastGrabPos.x) * 0.85;
@@ -1515,7 +1635,6 @@ class HandGestureEngine {
         toast('AR Panel positioned!', 'ok');
       }
 
-      // 3) Index Point → Aim at AR Panel
       if (pose === 'INDEX_POINT') {
         const scrTip = this.camNormToScreenNorm(tipX, tipY);
         const hitPanel = SpatialOS.aimWithIndexPoint(scrTip.x, scrTip.y, now);
@@ -1534,7 +1653,6 @@ class HandGestureEngine {
         }
       }
 
-      // 4) OK_PINCH over titlebar → Drag panel in 3D space
       if (pose === 'OK_PINCH' && SpatialOS.isHoveringTitlebar()) {
         activeRoute = 'PANEL';
         this.panelGrabbing = true;
@@ -1545,7 +1663,6 @@ class HandGestureEngine {
         return;
       }
 
-      // 5) Open Palm Quick Flick → Flip panel page
       if (pose === 'OPEN_PALM') {
         const dir = this.checkAirSwipe(palmX, now);
         if (dir !== 0) {
@@ -1562,11 +1679,11 @@ class HandGestureEngine {
       }
     }
 
-    // AUTO-ROUTE TO 3D OBJECT (when not interacting with AR Panel)
+    // AUTO-ROUTE TO 3D OBJECT
     activeRoute = 'OBJECT';
     const sel = getSelectedObj();
     if (!sel) {
-      setGestHUD('NO 3D OBJECT — HOLD 👍 FOR VOICE AI', 0, false);
+      setGestHUD('NO 3D OBJECT · 🖐️ OPEN PALM = WHEEL', 0, false);
       return;
     }
 
@@ -1576,8 +1693,8 @@ class HandGestureEngine {
       highlightGestureCard(null);
       setGestHUD(
         STATE.mode === 'sim'
-          ? '🤏 ROT · ✌️ SCALE · ✊ MOVE · 👍 VOICE AI'
-          : '🤏 MOVE · ✊ ROT/H · ✌️ SCALE · 👍 VOICE AI',
+          ? '🤏 ROT · ✌️ SCALE · ✊ MOVE · 🖐️ WHEEL'
+          : '🤏 MOVE · ✊ ROT/H · ✌️ SCALE · 🖐️ WHEEL',
         0, false
       );
       return;
@@ -1677,7 +1794,7 @@ export async function toggleGestures() {
     const ok = await ensureCameraRunning();
     if (!ok) return;
     applySimCameraPip(true);
-    toast('3D Hand Edit ON (Front Cam — Flip for Rear)', 'ok');
+    toast('3D Hand Edit + 🖐️ Palm Wheel ON!', 'ok');
   } else {
     const ok = await ensureCameraRunning();
     if (!ok) return;
@@ -1695,7 +1812,7 @@ export async function toggleGestures() {
 }
 
 /* =========================================================================
-   3. 2D OVERLAY DRAWING (MARKERS, 21-JOINT SKELETON & RADIAL CHARGE RINGS)
+   3. 2D OVERLAY DRAWING (MARKERS, SKELETONS, CHARGE RINGS & PALM WHEEL)
    ========================================================================= */
 function drawChargeRing(mapNorm) {
   const ring = handEngine.chargeRing;
@@ -1734,6 +1851,7 @@ export function drawOverlay2D() {
 
   const cw = ovCanvas.width, ch = ovCanvas.height;
   const mir = STATE.facing === 'user';
+  const now = performance.now();
 
   if (STATE.mode === 'ar') {
     const vw = STATE.lastTrackerRes.w || camVideo.videoWidth || cw;
@@ -1758,10 +1876,14 @@ export function drawOverlay2D() {
       drawSkeletons(mn, 0.85);
       drawChargeRing(mn);
     }
-  } else if (STATE.mode === 'sim' && STATE.gesturesOn && STATE.lastHandLandmarks.length) {
-    const mn = (nx, ny) => [(mir ? 1 - nx : nx) * cw, ny * ch];
-    drawSkeletons(mn, 0.65);
-    drawChargeRing(mn);
+    if (STATE.gesturesOn) palmWheel.draw(ovCtx, now);
+  } else if (STATE.mode === 'sim' && STATE.gesturesOn) {
+    if (STATE.lastHandLandmarks.length) {
+      const mn = (nx, ny) => [(mir ? 1 - nx : nx) * cw, ny * ch];
+      drawSkeletons(mn, 0.65);
+      drawChargeRing(mn);
+    }
+    palmWheel.draw(ovCtx, now);
   }
 }
 
@@ -1791,4 +1913,13 @@ function drawSkeletons(mapNorm, alpha) {
     });
     ovCtx.globalAlpha = 1;
   });
+}
+
+// Auto-mount Palm Wheel toggle in Tab 6 once DOM is ready
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', ensurePalmWheelToggleUI);
+  } else {
+    ensurePalmWheelToggleUI();
+  }
 }
