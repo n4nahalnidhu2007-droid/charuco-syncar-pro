@@ -32,6 +32,8 @@ import { VoiceAI } from './voice_ai.js';
 import { RoomMapper } from './room_mapper.js';
 import { TEACHING_MODELS_META } from './teaching_models.js';
 import { TeachingHUD } from './teaching_hud.js';
+import { ScreenRecorder } from './screen_recorder.js';
+import { PeerCam } from './peer_cam.js';
 
 MODE_NAMES.xr = 'ARCore XR';
 MODE_NAMES.ios_xr = 'Spatial XR';
@@ -53,7 +55,10 @@ function updateToolsIndicator() {
     AIDepthEngine.isLoading() ||
     STATE.gesturesOn ||
     STATE.arScreenOn ||
-    STATE.gravityOn
+    STATE.gravityOn ||
+    ScreenRecorder.isRecording() ||
+    PeerCam.isSharing() ||
+    PeerCam.isWatching()
   );
   dot.classList.toggle('hidden', !anyActive);
 }
@@ -401,6 +406,103 @@ function renderRejoinLastRoomBar() {
 }
 
 /* =========================================================================
+   0D. DEMO STUDIO RECORDER & MULTI-CAM DIRECTOR UI MOUNTING
+   ========================================================================= */
+function updatePeerCamButtonsUI() {
+  const btn = $('btn-peer-cam-action');
+  if (!btn) return;
+  if (isHost()) {
+    const watching = PeerCam.isWatching();
+    btn.textContent = watching ? '⏹ Stop Peer Cam' : '📡 Watch Peer AR Cam';
+    btn.classList.toggle('active', watching);
+  } else {
+    const sharing = PeerCam.isSharing();
+    btn.textContent = sharing ? '⏹ Stop Sharing AR' : '📡 Share My AR View';
+    btn.classList.toggle('active', sharing);
+  }
+  updateToolsIndicator();
+}
+
+function mountDemoStudioUI() {
+  // 1. Top HUD "Rec" Pill
+  const hudRight = document.querySelector('.hud-right');
+  if (hudRight && !$('btn-studio-rec')) {
+    const recBtn = document.createElement('button');
+    recBtn.id = 'btn-studio-rec';
+    recBtn.type = 'button';
+    recBtn.className = 'hud-pill';
+    recBtn.title = 'Record SpatialSync Demo Video';
+    recBtn.textContent = '🔴 Rec';
+    recBtn.addEventListener('beforexrselect', (e) => e.preventDefault());
+    recBtn.addEventListener('click', async () => {
+      if (ScreenRecorder.isRecording()) ScreenRecorder.stop();
+      else await ScreenRecorder.start({ fullTab: false });
+      updateToolsIndicator();
+    });
+    hudRight.insertBefore(recBtn, $('btn-app-fullscreen') || $('btn-tools-menu') || null);
+  }
+
+  // 2. Quick Tools Studio Options (Mic, Full-Tab, Layout)
+  const pop = $('hud-tools-popover');
+  if (pop && !$('studio-tools-row')) {
+    const row = document.createElement('div');
+    row.id = 'studio-tools-row';
+    row.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.12);';
+    row.innerHTML = `
+      <button id="btn-studio-mic" type="button" class="btn sm" style="flex:1;">🎙️ Mic: OFF</button>
+      <button id="btn-studio-layout" type="button" class="btn sm" style="flex:1;">🎬 Layout</button>
+      <button id="btn-studio-fulltab" type="button" class="btn sm indigo" style="width:100%;">🖥️ Full-Tab Record (Desktop)</button>
+    `;
+    pop.appendChild(row);
+
+    $('btn-studio-mic')?.addEventListener('click', () => {
+      const next = !ScreenRecorder.isMicEnabled();
+      ScreenRecorder.setMicEnabled(next);
+      const b = $('btn-studio-mic');
+      if (b) {
+        b.textContent = next ? '🎙️ Mic: ON' : '🎙️ Mic: OFF';
+        b.classList.toggle('active', next);
+      }
+      toast(`Recording Mic Narration: ${next ? 'ON' : 'OFF'}`, 'info');
+    });
+
+    $('btn-studio-layout')?.addEventListener('click', () => {
+      ScreenRecorder.cycleLayout();
+    });
+
+    $('btn-studio-fulltab')?.addEventListener('click', async () => {
+      window.setToolsPopover?.(false);
+      if (ScreenRecorder.isRecording()) ScreenRecorder.stop();
+      else await ScreenRecorder.start({ fullTab: true });
+      updateToolsIndicator();
+    });
+  }
+
+  // 3. Sync Room Multi-Cam Director Bar (above #dev-list)
+  const devList = $('dev-list');
+  if (devList && devList.parentElement && !$('peer-cam-bar')) {
+    const bar = document.createElement('div');
+    bar.id = 'peer-cam-bar';
+    bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;';
+    bar.innerHTML = `
+      <button id="btn-peer-cam-action" type="button" class="btn sm primary" style="flex:1;">📡 Watch Peer AR Cam</button>
+    `;
+    devList.parentElement.insertBefore(bar, devList);
+
+    $('btn-peer-cam-action')?.addEventListener('click', async () => {
+      if (isHost()) {
+        if (PeerCam.isWatching()) PeerCam.stopAll();
+        else await PeerCam.watchPeerCam();
+      } else {
+        if (PeerCam.isSharing()) PeerCam.stopAll();
+        else await PeerCam.startSharingARView();
+      }
+      updatePeerCamButtonsUI();
+    });
+  }
+}
+
+/* =========================================================================
    1. PER-DEVICE ROOM IDENTITY, JOINED ROSTER & FIREBASE / LOCAL SYNC
    ========================================================================= */
 const SYNC_THROTTLE_MS = 110;
@@ -439,6 +541,7 @@ async function ensureFirebase() {
     if (!auth.currentUser) return false;
     STATE.userId = auth.currentUser.uid;
     fbDb = fsM.getFirestore(app); fbFns = fsM;
+    PeerCam.init({ fbDb, fbFns, appId: getAppId(), anchorGroup });
     if ($('sync-status')) { $('sync-status').textContent = 'Cloud Connected'; $('sync-status').className = 'badge ok'; }
     return true;
   } catch (_) {
@@ -458,6 +561,8 @@ function readDeviceName() {
 function renderParticipants(list) {
   const sorted = [...list].sort((a, b) => (a.role === 'host' ? -1 : b.role === 'host' ? 1 : (a.deviceName || '').localeCompare(b.deviceName || '')));
   STATE.participants = sorted;
+  PeerCam.updatePeerFrustums(sorted);
+
   const next = new Map();
   sorted.forEach((p) => next.set(p.deviceId, p));
   if (peersReady) {
@@ -507,8 +612,23 @@ function applyRoleAndDeviceUI() {
   }
   updateVisibilityGate(); updateModeButtons(); updateGazeDotsUI(); updateDepthUI();
   updateRoomScopeUI();
+  updatePeerCamButtonsUI();
   TeachingHUD.syncFromSelected(getSelectedObj());
   refreshInlineQR();
+}
+
+function computeBoardLocalCamPose() {
+  if (!isARTrackingMode() || !STATE.hasSmoothPose) return null;
+  try {
+    const invQ = STATE.smoothQuat.clone().invert();
+    const camPosLocal = STATE.smoothPos.clone().negate().applyQuaternion(invQ);
+    return {
+      p: [+camPosLocal.x.toFixed(3), +camPosLocal.y.toFixed(3), +camPosLocal.z.toFixed(3)],
+      q: [+invQ.x.toFixed(3), +invQ.y.toFixed(3), +invQ.z.toFixed(3), +invQ.w.toFixed(3)]
+    };
+  } catch (_) {
+    return null;
+  }
 }
 
 async function sendParticipantHeartbeat() {
@@ -516,7 +636,9 @@ async function sendParticipantHeartbeat() {
   const reportedMode = isIOSSpatialActive() ? 'ios_xr' : STATE.mode;
   const entry = {
     roomCode: STATE.roomCode, deviceId: STATE.deviceId, deviceName: STATE.deviceName,
-    deviceType: isHost() ? 'host' : STATE.viewerDevice, role: STATE.role, mode: reportedMode, lastSeen: Date.now()
+    deviceType: isHost() ? 'host' : STATE.viewerDevice, role: STATE.role, mode: reportedMode,
+    pose: computeBoardLocalCamPose(),
+    lastSeen: Date.now()
   };
   if (fbDb && STATE.userId) {
     try { await fbFns.setDoc(peerDocRef(STATE.roomCode, STATE.deviceId), entry); } catch (_) {}
@@ -542,7 +664,7 @@ function startHeartbeat() {
         renderParticipants(Array.from(room.peers.values()));
       }
     }
-  }, 8000);
+  }, 5000);
 }
 
 function handleLocalBus(msg) {
@@ -833,6 +955,8 @@ async function joinViewerRoom({ restoreSceneIfHost = false } = {}) {
 
 function cleanupPresence() {
   clearInterval(hbTimer);
+  PeerCam.stopAll();
+  if (ScreenRecorder.isRecording()) ScreenRecorder.stop();
   if (STATE.roomCode) {
     if (fbDb && STATE.userId) fbFns.deleteDoc(peerDocRef(STATE.roomCode, STATE.deviceId)).catch(() => {});
     else if (localBus) localBus.postMessage({ type: 'peer_leave', roomCode: STATE.roomCode, deviceId: STATE.deviceId });
@@ -841,6 +965,8 @@ function cleanupPresence() {
 
 async function leaveRoomToLobby() {
   VoiceAI.stop();
+  PeerCam.stopAll();
+  if (ScreenRecorder.isRecording()) ScreenRecorder.stop();
   RoomMapper.setRelocalization(false);
   if (WebXRStudio.isActive()) {
     STATE.mode = 'sim';
@@ -859,6 +985,7 @@ async function leaveRoomToLobby() {
   renderRejoinLastRoomBar();
   $('entry-lobby').style.display = 'flex';
   TeachingHUD.syncFromSelected(null);
+  updatePeerCamButtonsUI();
   toast('Returned to Room Lobby', 'warn');
 }
 window.addEventListener('pagehide', cleanupPresence);
@@ -1035,6 +1162,7 @@ hooks.toggleGravity = safeToggleGravity;
 function mountHybridDepthUI() {
   ensureIOSSpatialBar();
   ensureQRInviteUI();
+  mountDemoStudioUI();
 
   btnModeXR = $('btn-mode-xr');
   btnTopDepth = $('btn-ai-depth');
@@ -1598,6 +1726,27 @@ function animate(now) {
       renderer.render(scene, camera);
     }
   } catch (_) {}
+
+  // Demo Studio Screen Recorder & Peer Cam Broadcast hooks (zero idle overhead)
+  if (ScreenRecorder.isRecording()) {
+    try {
+      ScreenRecorder.captureFrame({
+        arVideo: camVideo,
+        stereoCanvas: stereoVidCanvas,
+        glCanvas: renderer.domElement,
+        ovCanvas
+      });
+    } catch (_) {}
+  }
+  if (PeerCam.isSharing()) {
+    try {
+      PeerCam.captureBroadcastFrame({
+        arVideo: camVideo,
+        glCanvas: renderer.domElement,
+        ovCanvas
+      });
+    } catch (_) {}
+  }
 }
 
 /* =========================================================================
@@ -1609,6 +1758,23 @@ function bootApp() {
     loadSavedPrefs();
     if ($('inp-lobby-name')) $('inp-lobby-name').value = STATE.deviceName;
     if ($('lobby-dev-id-tag')) $('lobby-dev-id-tag').textContent = `ID: ${STATE.deviceId.slice(-6).toUpperCase()}`;
+
+    PeerCam.init({
+      anchorGroup,
+      appId: getAppId(),
+      onRemoteStream: (vidEl, label) => {
+        ScreenRecorder.setRemotePeerSource(vidEl, label);
+        if (vidEl && ScreenRecorder.getLayout() === 'solo') {
+          ScreenRecorder.setLayout('pip');
+        }
+        updatePeerCamButtonsUI();
+      },
+      onLayoutRequest: (lay) => {
+        ScreenRecorder.setLayout(lay);
+        toast(`Studio Layout: ${lay.toUpperCase()}`, 'ok');
+      }
+    });
+
     mountHybridDepthUI();
     TeachingHUD.mountUI();
     VoiceAI.init();
