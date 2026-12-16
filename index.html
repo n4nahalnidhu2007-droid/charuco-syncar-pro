@@ -147,9 +147,8 @@
     <div id="gaze-left" class="gaze-dot"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="#22d3ee" stroke-width="3" stroke-dasharray="56.55" stroke-dashoffset="56.55"/></svg></div>
     <div id="gaze-right" class="gaze-dot"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="#22d3ee" stroke-width="3" stroke-dasharray="56.55" stroke-dashoffset="56.55"/></svg></div>
 
-    <!-- DETACHED SPATIAL TOP HUD -->
+    <!-- DETACHED LIQUID GLASS TOP HUD -->
     <header id="top-hud">
-      <!-- Row 1: Primary Mode Switcher + Compact Tools Menu -->
       <div class="hud-bar">
         <div class="hud-left">
           <div class="seg mode-seg" role="tablist" aria-label="View Mode">
@@ -251,38 +250,30 @@
       </div>
     </header>
 
-    <!-- FLOATING LEFT ORBITAL TOOL RAIL (DESKTOP/TABLET) + SPATIAL INSPECTOR -->
+    <!-- 5-HUB SPATIAL INSPECTOR DRAWER -->
     <section id="bottom-drawer">
       <div class="drawer-box">
         <div class="drawer-head">
           <div class="tabs no-scroll" id="drawer-tabs">
-            <button class="tab-btn active host-only" data-tab="objects" data-label="Objects" title="Objects" type="button">
+            <button class="tab-btn active host-only" data-tab="objects" data-label="Studio" title="Studio" type="button">
               <svg class="ic" viewBox="0 0 24 24"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>
-              <span>Objects</span>
+              <span>Studio</span>
             </button>
-            <button class="tab-btn" data-tab="board" data-label="Board" title="Board" type="button">
+            <button class="tab-btn" data-tab="board" data-label="Space" title="Space (Board &amp; Room)" type="button">
               <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
-              <span>Board</span>
+              <span>Space</span>
             </button>
-            <button class="tab-btn host-only" data-tab="scan" data-label="360° Scan" title="360° Scan" type="button">
-              <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
-              <span>360° Scan</span>
-            </button>
-            <button class="tab-btn" data-tab="sync" data-label="Sync Room" title="Sync Room" type="button">
-              <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>
-              <span>Sync Room</span>
-            </button>
-            <button class="tab-btn host-only" data-tab="xr" data-label="Spatial XR" title="Spatial XR" type="button">
-              <svg class="ic" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg>
-              <span>XR</span>
-            </button>
-            <button class="tab-btn host-only" data-tab="vision" data-label="Vision & Hands" title="Vision & Hands" type="button">
+            <button class="tab-btn" data-tab="vision" data-label="Interact" title="Interact (Hands, XR &amp; Depth)" type="button">
               <svg class="ic" viewBox="0 0 24 24"><path d="m12 2 10 6-10 6L2 8l10-6Z"/><path d="m2 14 10 6 10-6"/></svg>
-              <span>Vision</span>
+              <span>Interact</span>
             </button>
             <button class="tab-btn" data-tab="voice" data-label="Voice AI" title="Voice AI" type="button">
               <svg class="ic" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
               <span>Voice AI</span>
+            </button>
+            <button class="tab-btn" data-tab="sync" data-label="Room" title="Room &amp; Devices" type="button">
+              <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>
+              <span>Room</span>
             </button>
           </div>
           <button id="btn-drawer-toggle" class="btn sm icon-only" type="button" title="Collapse / Expand Inspector" aria-label="Toggle Inspector">
@@ -291,297 +282,287 @@
         </div>
 
         <div id="drawer-body" class="no-scroll">
-          <!-- TAB 1: 3D OBJECTS (HOST ONLY) -->
+          <!-- HUB 1: STUDIO (CREATE / SCENE / TRANSFORM) -->
           <div id="pane-objects" class="tab-pane active host-only">
-            <div class="card">
-              <div class="card-t"><span>Text-to-3D Quick Builder</span><span id="obj-count" class="mono">1 / 10</span></div>
-              <div class="row">
-                <input id="inp-text3d" class="inp" style="flex:1;min-width:170px;" placeholder="e.g., red sphere, glass cube, gold pyramid, table, rocket..." />
-                <button id="btn-text3d" class="btn primary" type="button">Create</button>
-              </div>
+            <div class="sub-pills no-scroll" data-group="studio">
+              <button class="sub-pill active" data-sub="studio-create" type="button">Create</button>
+              <button class="sub-pill" data-sub="studio-scene" type="button">Scene</button>
+              <button class="sub-pill" data-sub="studio-transform" type="button">Transform</button>
             </div>
 
-            <div class="grid-2">
+            <!-- Sub 1: Create -->
+            <div id="sub-studio-create" class="sub-section active">
               <div class="card">
-                <div class="card-t"><span>Add Built-in Preset</span></div>
+                <div class="card-t"><span>Spotlight Text-to-3D Builder</span><span id="obj-count" class="mono">1 / 10</span></div>
                 <div class="row">
-                  <button class="btn sm preset-add" data-preset="gyro" type="button">+ Gyro-Core</button>
-                  <button class="btn sm preset-add" data-preset="pavilion" type="button">+ Pavilion</button>
-                  <button class="btn sm preset-add" data-preset="atom" type="button">+ Solar Atom</button>
-                  <button class="btn sm preset-add" data-preset="drone" type="button">+ Cyber Drone</button>
+                  <input id="inp-text3d" class="inp" style="flex:1;min-width:160px;" placeholder="e.g., red sphere, glass cube, rocket, table..." />
+                  <button id="btn-text3d" class="btn primary" type="button">Create</button>
                 </div>
               </div>
 
-              <div class="card">
-                <div class="card-t"><span>Import 3D Model (.glb/.gltf/.obj/.stl)</span></div>
-                <div class="row">
-                  <label class="btn sm indigo" style="cursor:pointer;">
-                    <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
-                    <span>Upload</span>
-                    <input id="inp-file3d" type="file" accept=".glb,.gltf,.obj,.stl" class="hidden" />
-                  </label>
-                  <input id="inp-url3d" class="inp" style="flex:1;min-width:120px;" placeholder="Direct .glb/.obj/.stl URL" />
-                  <button id="btn-url3d" class="btn sm" type="button">Load</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="card">
-              <div class="card-t"><span>Scene Objects</span><button id="btn-obj-reset" class="btn sm" type="button">Reset Selected</button></div>
-              <div id="obj-list" class="obj-list"></div>
-            </div>
-
-            <div class="card" id="sel-controls">
-              <div class="row" style="justify-content:space-between;">
-                <div class="swatches" id="color-swatches"></div>
-                <div class="row">
-                  <button id="btn-spin" class="btn sm active" type="button">Auto-Spin</button>
-                  <button id="btn-wire" class="btn sm" type="button">Wireframe</button>
-                  <button id="btn-explode" class="btn sm" type="button">Explode</button>
-                </div>
-              </div>
               <div class="grid-2">
-                <div class="sl-stack">
-                  <label class="sl-row"><span>Pos X</span><input id="sl-px" type="range" min="-150" max="150" step="1" value="0" /><span id="val-px" class="sl-val">0 mm</span></label>
-                  <label class="sl-row"><span>Height Y</span><input id="sl-py" type="range" min="0" max="160" step="1" value="0" /><span id="val-py" class="sl-val">0 mm</span></label>
-                  <label class="sl-row"><span>Pos Z</span><input id="sl-pz" type="range" min="-120" max="120" step="1" value="0" /><span id="val-pz" class="sl-val">0 mm</span></label>
-                  <label class="sl-row"><span>Scale</span><input id="sl-sc" type="range" min="0.3" max="2.5" step="0.05" value="1" /><span id="val-sc" class="sl-val">1.00x</span></label>
+                <div class="card">
+                  <div class="card-t"><span>Flagship Teaching &amp; 3D Presets</span></div>
+                  <div class="row">
+                    <button class="btn sm primary preset-add" data-preset="motor" type="button">+ 2-Stroke Eng</button>
+                    <button class="btn sm primary preset-add" data-preset="heart" type="button">+ Beating Heart</button>
+                    <button class="btn sm primary preset-add" data-preset="building" type="button">+ Smart Tower</button>
+                    <button class="btn sm preset-add" data-preset="gyro" type="button">+ Gyro-Core</button>
+                  </div>
                 </div>
-                <div class="sl-stack">
-                  <label class="sl-row"><span>Rot X</span><input id="sl-rx" type="range" min="-180" max="180" step="1" value="0" /><span id="val-rx" class="sl-val">0°</span></label>
-                  <label class="sl-row"><span>Rot Y</span><input id="sl-ry" type="range" min="-180" max="180" step="1" value="0" /><span id="val-ry" class="sl-val">0°</span></label>
-                  <label class="sl-row"><span>Rot Z</span><input id="sl-rz" type="range" min="-180" max="180" step="1" value="0" /><span id="val-rz" class="sl-val">0°</span></label>
-                  <label class="sl-row"><span>Cam FOV</span><input id="sl-fov" type="range" min="40" max="85" step="1" value="60" /><span id="val-fov" class="sl-val">60°</span></label>
+
+                <div class="card">
+                  <div class="card-t"><span>Import 3D Model (.glb/.gltf/.obj/.stl)</span></div>
+                  <div class="row">
+                    <label class="btn sm indigo" style="cursor:pointer;">
+                      <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
+                      <span>Upload</span>
+                      <input id="inp-file3d" type="file" accept=".glb,.gltf,.obj,.stl" class="hidden" />
+                    </label>
+                    <input id="inp-url3d" class="inp" style="flex:1;min-width:110px;" placeholder="Direct .glb/.obj/.stl URL" />
+                    <button id="btn-url3d" class="btn sm" type="button">Load</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub 2: Scene -->
+            <div id="sub-studio-scene" class="sub-section">
+              <div class="card">
+                <div class="card-t"><span>Scene Objects</span><button id="btn-obj-reset" class="btn sm" type="button">Reset Selected</button></div>
+                <div id="obj-list" class="obj-list"></div>
+              </div>
+            </div>
+
+            <!-- Sub 3: Transform -->
+            <div id="sub-studio-transform" class="sub-section">
+              <div class="card" id="sel-controls">
+                <div class="row" style="justify-content:space-between;">
+                  <div class="swatches" id="color-swatches"></div>
+                  <div class="row">
+                    <button id="btn-spin" class="btn sm crystal-switch active" type="button">Auto-Spin</button>
+                    <button id="btn-wire" class="btn sm crystal-switch" type="button">Wireframe</button>
+                    <button id="btn-explode" class="btn sm crystal-switch" type="button">Explode</button>
+                  </div>
+                </div>
+                <div class="grid-2">
+                  <div class="sl-stack">
+                    <label class="sl-row"><span>Pos X</span><input id="sl-px" type="range" min="-150" max="150" step="1" value="0" /><span id="val-px" class="sl-val">0 mm</span></label>
+                    <label class="sl-row"><span>Height Y</span><input id="sl-py" type="range" min="0" max="160" step="1" value="0" /><span id="val-py" class="sl-val">0 mm</span></label>
+                    <label class="sl-row"><span>Pos Z</span><input id="sl-pz" type="range" min="-120" max="120" step="1" value="0" /><span id="val-pz" class="sl-val">0 mm</span></label>
+                    <label class="sl-row"><span>Scale</span><input id="sl-sc" type="range" min="0.3" max="2.5" step="0.05" value="1" /><span id="val-sc" class="sl-val">1.00x</span></label>
+                  </div>
+                  <div class="sl-stack">
+                    <label class="sl-row"><span>Rot X</span><input id="sl-rx" type="range" min="-180" max="180" step="1" value="0" /><span id="val-rx" class="sl-val">0°</span></label>
+                    <label class="sl-row"><span>Rot Y</span><input id="sl-ry" type="range" min="-180" max="180" step="1" value="0" /><span id="val-ry" class="sl-val">0°</span></label>
+                    <label class="sl-row"><span>Rot Z</span><input id="sl-rz" type="range" min="-180" max="180" step="1" value="0" /><span id="val-rz" class="sl-val">0°</span></label>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- TAB 2: CHARUCO BOARD STUDIO -->
+          <!-- HUB 2: SPACE (BOARD / ROOM & SCAN) -->
           <div id="pane-board" class="tab-pane">
-            <div class="card viewer-only" style="border-color:rgba(52,211,153,0.4);">
-              <div class="muted" style="color:#a7f3d0;"><b>Synced from Host:</b> Print this exact board (100% Actual Size) or open Fullscreen Display on another screen to align with the Host's 3D scene.</div>
+            <div class="sub-pills no-scroll" data-group="space">
+              <button class="sub-pill active" data-sub="space-board" type="button">Board</button>
+              <button class="sub-pill" data-sub="space-scan" type="button">Room &amp; Scan</button>
             </div>
 
-            <div class="card host-only">
-              <div class="card-t"><span>Sheet Size (4.0 cm Grid / 3.0 cm Markers)</span><span class="mono">Max 250 IDs</span></div>
-              <div class="row">
-                <button class="btn sm board-preset" data-w="23.7" data-h="14.8" type="button">Tab (23.7×14.8)</button>
-                <button class="btn sm board-preset" data-w="29.7" data-h="21.0" type="button">A4 (29.7×21.0)</button>
-                <button class="btn sm board-preset" data-w="42.0" data-h="29.7" type="button">A3 (42.0×29.7)</button>
-                <button class="btn sm board-preset" data-w="80.0" data-h="60.0" type="button">Table (80×60)</button>
+            <!-- Sub 1: Board -->
+            <div id="sub-space-board" class="sub-section active">
+              <div class="card viewer-only" style="border-color:rgba(52,211,153,0.4);">
+                <div class="muted" style="color:#a7f3d0;"><b>Synced from Host:</b> Print this exact board (100% Actual Size) or open Fullscreen Display on another screen to align with the Host's 3D scene.</div>
               </div>
-              <div class="row">
-                <label style="flex:1;min-width:110px;"><span class="muted">Length (cm)</span><input id="inp-bw" class="inp mono" type="number" min="8" max="140" step="0.1" value="29.7" /></label>
-                <label style="flex:1;min-width:110px;"><span class="muted">Breadth (cm)</span><input id="inp-bh" class="inp mono" type="number" min="8" max="120" step="0.1" value="21.0" /></label>
-                <button id="btn-apply-board" class="btn primary" style="align-self:flex-end;" type="button">Apply &amp; Sync</button>
-              </div>
-            </div>
 
-            <div class="grid-2">
-              <div class="card board-preview-card">
-                <canvas id="board-preview-canvas"></canvas>
-              </div>
-              <div class="card">
-                <div class="card-t"><span>Active Board Specs</span></div>
-                <div class="spec-list mono">
-                  <div><span class="muted">Sheet</span><span id="spec-sheet">297.0 × 210.0 mm</span></div>
-                  <div><span class="muted">Grid</span><span id="spec-grid">7 × 5 (40 mm sq)</span></div>
-                  <div><span class="muted">Margins</span><span id="spec-margins">8.5 / 5.0 mm</span></div>
-                  <div><span class="muted">Markers</span><span id="spec-markers" style="color:var(--ok)">17 / 250</span></div>
-                </div>
-                <div class="row" style="margin-top:4px;">
-                  <button id="btn-print-board" class="btn primary sm" style="flex:1;" type="button">
-                    <svg class="ic" viewBox="0 0 24 24"><path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
-                    <span>Print Exact</span>
-                  </button>
-                  <button id="btn-fs-board" class="btn indigo sm" style="flex:1;" type="button">
-                    <svg class="ic" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
-                    <span>Fullscreen</span>
-                  </button>
+              <div class="card host-only">
+                <div class="card-t"><span>Sheet Size (4.0 cm Grid / 3.0 cm Markers)</span><span class="mono">Max 250 IDs</span></div>
+                <div class="row">
+                  <button class="btn sm board-preset" data-w="23.7" data-h="14.8" type="button">Tab (23.7×14.8)</button>
+                  <button class="btn sm board-preset" data-w="29.7" data-h="21.0" type="button">A4 (29.7×21.0)</button>
+                  <button class="btn sm board-preset" data-w="42.0" data-h="29.7" type="button">A3 (42.0×29.7)</button>
+                  <button class="btn sm board-preset" data-w="80.0" data-h="60.0" type="button">Table (80×60)</button>
                 </div>
                 <div class="row">
-                  <button id="btn-dl-svg" class="btn emerald sm" style="flex:1;" type="button">Download SVG</button>
-                  <button id="btn-dl-png" class="btn sm" style="flex:1;" type="button">Download PNG</button>
+                  <label style="flex:1;min-width:100px;"><span class="muted">Length (cm)</span><input id="inp-bw" class="inp mono" type="number" min="8" max="140" step="0.1" value="29.7" /></label>
+                  <label style="flex:1;min-width:100px;"><span class="muted">Breadth (cm)</span><input id="inp-bh" class="inp mono" type="number" min="8" max="120" step="0.1" value="21.0" /></label>
+                  <button id="btn-apply-board" class="btn primary" style="align-self:flex-end;" type="button">Apply &amp; Sync</button>
                 </div>
               </div>
-            </div>
-          </div>
 
-          <!-- TAB 3: 360° SCAN & GRAVITY LOCK -->
-          <div id="pane-scan" class="tab-pane host-only">
-            <div class="grid-2">
-              <div class="card" style="align-items:center;">
-                <svg id="scan-radar" viewBox="0 0 180 180" style="width:136px;height:136px;"></svg>
-                <div class="row mono" style="font-size:11px;">
-                  <span>Sectors: <b id="scan-sec-cnt" style="color:var(--hi)">0/8</b></span>
-                  <span>Anchors: <b id="scan-anc-cnt" style="color:var(--warn)">0</b></span>
-                </div>
-              </div>
-              <div class="card">
-                <div class="card-t"><span>360° Room Scan &amp; IMU Gravity</span></div>
-                <div class="row">
-                  <button id="btn-scan-toggle" class="btn primary sm" style="flex:1;" type="button">Start 360° Scan</button>
-                  <button id="btn-scan-reset" class="btn sm" type="button">Reset</button>
-                </div>
-                <div class="row">
-                  <button id="btn-map-sync" class="btn indigo sm" style="flex:1;" type="button">Sync Map to Room</button>
-                  <button id="btn-panel-gravity" class="btn sm" style="flex:1;" type="button">Gravity Lock: OFF</button>
-                </div>
-                <div class="muted">Walk around the board to lock all 8 viewing sectors and stabilize oblique angles. Gravity Lock prevents flat-board Z-flips.</div>
-              </div>
-            </div>
-          </div>
-
-          <!-- TAB 4: SYNC ROOM & JOINED DEVICES ROSTER -->
-          <div id="pane-sync" class="tab-pane">
-            <div class="card">
-              <div class="card-t">
-                <span>Room <b id="room-code-disp" class="mono" style="color:#fff;">------</b></span>
-                <span id="room-role-disp" class="badge cyan">HOST</span>
-              </div>
-              <div class="row" style="justify-content:space-between;">
-                <span id="room-dev-disp" class="muted">Device: --</span>
-                <span id="sync-status" class="badge warn">Local Mode</span>
-              </div>
-              <div class="row">
-                <button id="btn-copy-code" class="btn sm primary" type="button">Copy Code</button>
-                <button id="btn-copy-link" class="btn sm emerald" type="button">Copy Invite Link</button>
-                <button id="btn-room-leave" class="btn sm danger" type="button">Leave / Switch</button>
-              </div>
-              <label class="sl-row vr-only" style="margin-top:4px;">
-                <span>VR IPD</span>
-                <input id="sl-vr-ipd" type="range" min="50" max="75" step="1" value="64" />
-                <span id="val-vr-ipd" class="sl-val">64 mm</span>
-              </label>
-              <div class="muted">Each device gets a unique session ID. Only the Host edits 3D models &amp; board dimensions—Viewers sync automatically.</div>
-            </div>
-
-            <div class="card">
-              <div class="card-t"><span>Joined Devices</span><span id="dev-count" class="badge ok">1 online</span></div>
-              <div id="dev-list" class="obj-list"><div class="muted">Connecting to room…</div></div>
-            </div>
-          </div>
-
-          <!-- TAB 5: XR (IMMERSIVE MODES & TRACKING STABILIZATION) -->
-          <div id="pane-xr" class="tab-pane host-only">
-            <div class="card">
-              <div class="card-t">
-                <span>Immersive Spatial XR Modes</span>
-                <span id="badge-xr-status" class="badge">Checking…</span>
-              </div>
-              <div class="row">
-                <button id="btn-panel-xr" class="btn emerald sm" style="flex:1;" type="button">Launch Spatial XR</button>
-                <button id="btn-panel-quicklook" class="btn indigo sm" type="button" title="Open in Apple native ARKit Quick Look (.usdz)">Apple Quick Look</button>
-              </div>
-              <div class="row">
-                <button id="btn-xr-tab-ar" class="btn sm" style="flex:1;" type="button">ChArUco AR View</button>
-                <button id="btn-xr-tab-vr" class="btn sm vr-only" style="flex:1;" type="button">Stereo VR Headset</button>
-                <button id="btn-xr-tab-sim" class="btn sm" style="flex:1;" type="button">3D Studio View</button>
-              </div>
-              <div class="muted">
-                <b>Android:</b> 60 FPS ARCore SLAM + 8-Sample ChArUco Board Precision Lock + Hardware Depth.<br />
-                <b>iPhone:</b> ChArUco Board + 3-DoF Gyro Off-Board Hold + optional Apple AR Quick Look.
-              </div>
-            </div>
-
-            <div class="card">
-              <div class="card-t">
-                <span>5-Layer Weighted Tabletop Stabilization</span>
-                <span class="badge ok">Active (Free)</span>
-              </div>
-              <div class="muted">
-                Sub-pixel marker corner refinement + 1€ Adaptive Velocity Filter + soft physical-weight deadzone + marker confidence weighting + 8-sample trimmed-median ARCore lock keep 3D models rock-solid on your table.
-              </div>
-            </div>
-          </div>
-
-          <!-- TAB 6: VISION (HAND GESTURES, AR PANELS & AI DEPTH) -->
-          <div id="pane-vision" class="tab-pane host-only">
-            <div class="grid-2">
-              <div class="card">
-                <div class="card-t"><span>Hand Skeleton &amp; Smart Nap AI</span><span id="hand-ai-badge" class="badge">Off</span></div>
-                <div class="row">
-                  <button id="btn-panel-gestures" class="btn primary sm" style="flex:1;" type="button">Enable Hand Gestures</button>
-                  <button id="btn-hand-occl" class="btn sm" type="button">Occlusion: OFF</button>
-                  <button id="btn-hand-dbg" class="btn sm" type="button">Debug: OFF</button>
-                </div>
-                <div class="muted">Drops to <b>3 FPS Nap Mode</b> after 2s with no hand to keep your phone cool. Hold <b>👍 Thumbs Up (1.0s)</b> anytime to wake Host Voice AI!</div>
-              </div>
-
-              <div class="card">
-                <div class="card-t"><span>AR Spatial Panels</span><span id="ar-page-badge" class="badge cyan">Page 1/3</span></div>
-                <div class="row">
-                  <button id="btn-panel-arscreen" class="btn indigo sm" style="flex:1;" type="button">AR Panels: OFF</button>
-                  <button id="btn-ar-closer" class="btn emerald sm" type="button">Bring Here</button>
-                  <button id="btn-ar-kb" class="btn sm" type="button">3D Keyboard</button>
-                </div>
-                <div class="row">
-                  <button id="btn-gaze-pinch" class="btn sm active" type="button">Laser+Pinch: ON</button>
-                  <button id="btn-gaze-dwell" class="btn sm active" type="button">Hover Click: ON</button>
-                </div>
-              </div>
-            </div>
-
-            <!-- AI Depth Occlusion & Inferno FX -->
-            <div id="card-ai-depth" class="card">
-              <div class="card-t">
-                <span>AI Depth Occlusion (Depth Anything V2)</span>
-                <span id="badge-ai-depth" class="badge">Off</span>
-              </div>
-              <div class="row">
-                <button id="btn-panel-aidepth" class="btn primary sm" style="flex:1;" type="button">Enable AI Depth (~27MB)</button>
-                <button id="btn-depth-recal" class="btn sm" type="button">Recalibrate</button>
-              </div>
-              <div class="row">
-                <span class="muted" style="min-width:68px;">Inferno:</span>
-                <button class="btn sm inf-mode active" data-inf="off" type="button">Off</button>
-                <button class="btn sm inf-mode" data-inf="pip" type="button">PiP</button>
-                <button class="btn sm inf-mode" data-inf="split" type="button">Split</button>
-                <button class="btn sm inf-mode" data-inf="overlay" type="button">Overlay</button>
-              </div>
               <div class="grid-2">
-                <label class="sl-row">
-                  <span>Bias</span>
-                  <input id="sl-depth-bias" type="range" min="-4" max="8" step="0.5" value="2.2" />
-                  <span id="val-depth-bias" class="sl-val">+2.2 cm</span>
-                </label>
-                <label class="sl-row">
-                  <span>Scale</span>
-                  <input id="sl-depth-scale" type="range" min="0.6" max="1.6" step="0.05" value="1.0" />
-                  <span id="val-depth-scale" class="sl-val">1.00x</span>
-                </label>
+                <div class="card board-preview-card">
+                  <canvas id="board-preview-canvas"></canvas>
+                </div>
+                <div class="card">
+                  <div class="card-t"><span>Active Board Specs</span></div>
+                  <div class="spec-list mono">
+                    <div><span class="muted">Sheet</span><span id="spec-sheet">297.0 × 210.0 mm</span></div>
+                    <div><span class="muted">Grid</span><span id="spec-grid">7 × 5 (40 mm sq)</span></div>
+                    <div><span class="muted">Margins</span><span id="spec-margins">8.5 / 5.0 mm</span></div>
+                    <div><span class="muted">Markers</span><span id="spec-markers" style="color:var(--ok)">17 / 250</span></div>
+                  </div>
+                  <div class="row" style="margin-top:4px;">
+                    <button id="btn-print-board" class="btn primary sm" style="flex:1;" type="button">Print Exact</button>
+                    <button id="btn-fs-board" class="btn indigo sm" style="flex:1;" type="button">Fullscreen</button>
+                  </div>
+                  <div class="row">
+                    <button id="btn-dl-svg" class="btn emerald sm" style="flex:1;" type="button">Download SVG</button>
+                    <button id="btn-dl-png" class="btn sm" style="flex:1;" type="button">Download PNG</button>
+                  </div>
+                </div>
               </div>
             </div>
 
-            <!-- Visual Gesture Guide -->
-            <div class="card">
-              <div class="card-t"><span>Global &amp; AR Panel Hand Gestures</span><span class="badge ok">Auto-Routed</span></div>
-              <div class="gest-grid">
-                <div class="gest-card" data-gest="THUMBS_UP"><div class="gest-ico">👍</div><div><b>Thumbs Up → AI Voice (1.0s)</b><div class="muted">Global Host gesture: wakes AI Voice with spoken greeting in any mode.</div></div></div>
-                <div class="gest-card" data-gest="PANEL_CLICK"><div class="gest-ico">☝️</div><div><b>Index Point Click (0.80s)</b><div class="muted">In PANEL mode: raise ONLY index finger to aim &amp; click one button.</div></div></div>
-                <div class="gest-card" data-gest="PANEL_DRAG"><div class="gest-ico">👌</div><div><b>OK Pinch Grab &amp; Place</b><div class="muted">In PANEL mode: grab &amp; park vertical panel anywhere in 3D space.</div></div></div>
-                <div class="gest-card" data-gest="PANEL_RESIZE"><div class="gest-ico">✌️</div><div><b>Peace: Park Panel (0.90s)</b><div class="muted">In PANEL mode: keeps panel parked &amp; returns to OBJECT hands.</div></div></div>
-                <div class="gest-card" data-gest="PANEL_DEPTH"><div class="gest-ico">✊</div><div><b>Fist: Close Panel (1.10s)</b><div class="muted">In PANEL mode: hides AR Panel &amp; returns to OBJECT hands.</div></div></div>
-                <div class="gest-card" data-gest="PANEL_SWIPE"><div class="gest-ico">👋</div><div><b>Air Swipe Pages</b><div class="muted">In PANEL mode: horizontal flick flips Controls → Spawn → Keyboard.</div></div></div>
-                <div class="gest-card" data-gest="PANEL_SUMMON"><div class="gest-ico">🖐️</div><div><b>Open Palm → Panel (1.40s)</b><div class="muted">In OBJECT mode: hold Open Palm 1.40s to summon/focus AR Panel.</div></div></div>
-              </div>
-            </div>
-
-            <div class="card">
-              <div class="card-t"><span>3D Object Hand Gestures</span></div>
-              <div class="gest-grid">
-                <div class="gest-card" data-gest="PINCH"><div class="gest-ico">🤏</div><div><b>Pinch (Obj Move / 3D Rot)</b><div class="muted">In OBJECT mode: slides hologram on board (AR) or rotates in 3D View.</div></div></div>
-                <div class="gest-card" data-gest="FIST"><div class="gest-ico">✊</div><div><b>Fist (Obj Rot &amp; Height)</b><div class="muted">In OBJECT mode: drag left/right to spin Y, up/down to lift Height Y.</div></div></div>
-                <div class="gest-card" data-gest="PEACE"><div class="gest-ico">✌️</div><div><b>Peace / 2-Hand Scale</b><div class="muted">In OBJECT mode: move Peace up/down or spread 2-hand pinch to resize.</div></div></div>
-                <div class="gest-card" data-gest="PALM"><div class="gest-ico">🖐️</div><div><b>Brief Palm Release</b><div class="muted">In OBJECT mode: quick open palm releases grab &amp; unlocks pose.</div></div></div>
+            <!-- Sub 2: Room & Scan (Preserves #pane-scan for RoomMapper & Viewer Relocalization) -->
+            <div id="pane-scan" class="sub-section" data-sub-target="space-scan">
+              <div class="grid-2 host-only">
+                <div class="card" style="align-items:center;">
+                  <svg id="scan-radar" viewBox="0 0 180 180" style="width:132px;height:132px;"></svg>
+                  <div class="row mono" style="font-size:11px;">
+                    <span>Sectors: <b id="scan-sec-cnt" style="color:var(--hi)">0/8</b></span>
+                    <span>Anchors: <b id="scan-anc-cnt" style="color:var(--warn)">0</b></span>
+                  </div>
+                </div>
+                <div class="card">
+                  <div class="card-t"><span>360° Board Scan</span></div>
+                  <div class="row">
+                    <button id="btn-scan-toggle" class="btn primary sm" style="flex:1;" type="button">Start 360° Scan</button>
+                    <button id="btn-scan-reset" class="btn sm" type="button">Reset</button>
+                  </div>
+                  <div class="row">
+                    <button id="btn-map-sync" class="btn indigo sm" style="flex:1;" type="button">Sync Map to Room</button>
+                  </div>
+                  <div class="muted">Walk around the board to lock all 8 viewing sectors and stabilize oblique angles.</div>
+                </div>
               </div>
             </div>
           </div>
 
-          <!-- TAB 7: VOICE AI (HOST INTERACTIVE AI + 3D VOICE CHAT DISPLAY FOR HOST & VIEWERS) -->
+          <!-- HUB 3: INTERACT (HANDS & AR UI / XR & DEPTH / GUIDE) -->
+          <div id="pane-vision" class="tab-pane">
+            <div class="sub-pills no-scroll" data-group="interact">
+              <button class="sub-pill active host-only" data-sub="int-hands" type="button">Hands &amp; AR UI</button>
+              <button class="sub-pill" data-sub="int-xr" type="button">XR &amp; Optics</button>
+              <button class="sub-pill host-only" data-sub="int-guide" type="button">Guide</button>
+            </div>
+
+            <!-- Sub 1: Hands & AR UI -->
+            <div id="sub-int-hands" class="sub-section active host-only">
+              <div class="grid-2">
+                <div class="card">
+                  <div class="card-t"><span>Hand Skeleton &amp; Palm Wheel</span><span id="hand-ai-badge" class="badge">Off</span></div>
+                  <div class="row">
+                    <button id="btn-panel-gestures" class="btn primary sm" style="flex:1;" type="button">Enable Hand Gestures</button>
+                    <button id="btn-hand-occl" class="btn sm crystal-switch" type="button">Occlusion: OFF</button>
+                    <button id="btn-hand-dbg" class="btn sm crystal-switch" type="button">Debug: OFF</button>
+                  </div>
+                  <div class="muted">Hold <b>🖐️ Open Palm (0.38s)</b> for the 4-Slice Quick Wheel, or <b>👍 Thumbs Up (1.0s)</b> for Voice AI.</div>
+                </div>
+
+                <div class="card">
+                  <div class="card-t"><span>AR Spatial Panels</span><span id="ar-page-badge" class="badge cyan">Page 1/3</span></div>
+                  <div class="row">
+                    <button id="btn-panel-arscreen" class="btn indigo sm crystal-switch" style="flex:1;" type="button">AR Panels: OFF</button>
+                    <button id="btn-ar-closer" class="btn emerald sm" type="button">Bring Here</button>
+                    <button id="btn-ar-kb" class="btn sm" type="button">3D Keyboard</button>
+                  </div>
+                  <div class="row">
+                    <button id="btn-gaze-pinch" class="btn sm crystal-switch active" type="button">Laser+Pinch: ON</button>
+                    <button id="btn-gaze-dwell" class="btn sm crystal-switch active" type="button">Hover Click: ON</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub 2: XR, AI Depth & Optics (FOV + VR IPD) -->
+            <div id="sub-int-xr" class="sub-section">
+              <div class="card host-only">
+                <div class="card-t">
+                  <span>Immersive Spatial XR Modes</span>
+                  <span id="badge-xr-status" class="badge">Checking…</span>
+                </div>
+                <div class="row">
+                  <button id="btn-panel-xr" class="btn emerald sm" style="flex:1;" type="button">Launch Spatial XR</button>
+                  <button id="btn-panel-quicklook" class="btn indigo sm" type="button">Apple Quick Look</button>
+                </div>
+                <div class="row">
+                  <button id="btn-xr-tab-ar" class="btn sm" style="flex:1;" type="button">ChArUco AR</button>
+                  <button id="btn-xr-tab-vr" class="btn sm vr-only" style="flex:1;" type="button">Stereo VR</button>
+                  <button id="btn-xr-tab-sim" class="btn sm" style="flex:1;" type="button">3D Studio</button>
+                </div>
+              </div>
+
+              <div id="card-ai-depth" class="card host-only">
+                <div class="card-t">
+                  <span>AI Depth Occlusion (Depth Anything V2)</span>
+                  <span id="badge-ai-depth" class="badge">Off</span>
+                </div>
+                <div class="row">
+                  <button id="btn-panel-aidepth" class="btn primary sm" style="flex:1;" type="button">Enable AI Depth (~27MB)</button>
+                  <button id="btn-depth-recal" class="btn sm" type="button">Recalibrate</button>
+                </div>
+                <div class="row">
+                  <span class="muted" style="min-width:56px;">Inferno:</span>
+                  <button class="btn sm inf-mode active" data-inf="off" type="button">Off</button>
+                  <button class="btn sm inf-mode" data-inf="pip" type="button">PiP</button>
+                  <button class="btn sm inf-mode" data-inf="split" type="button">Split</button>
+                  <button class="btn sm inf-mode" data-inf="overlay" type="button">Overlay</button>
+                </div>
+                <div class="grid-2">
+                  <label class="sl-row">
+                    <span>Bias</span>
+                    <input id="sl-depth-bias" type="range" min="-4" max="8" step="0.5" value="2.2" />
+                    <span id="val-depth-bias" class="sl-val">+2.2 cm</span>
+                  </label>
+                  <label class="sl-row">
+                    <span>Scale</span>
+                    <input id="sl-depth-scale" type="range" min="0.6" max="1.6" step="0.05" value="1.0" />
+                    <span id="val-depth-scale" class="sl-val">1.00x</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-t"><span>Camera Optics &amp; Stabilization</span></div>
+                <div class="sl-stack">
+                  <label class="sl-row host-only">
+                    <span>Cam FOV</span>
+                    <input id="sl-fov" type="range" min="40" max="85" step="1" value="60" />
+                    <span id="val-fov" class="sl-val">60°</span>
+                  </label>
+                  <label class="sl-row vr-only">
+                    <span>VR IPD</span>
+                    <input id="sl-vr-ipd" type="range" min="50" max="75" step="1" value="64" />
+                    <span id="val-vr-ipd" class="sl-val">64 mm</span>
+                  </label>
+                </div>
+                <div class="row host-only">
+                  <button id="btn-panel-gravity" class="btn sm crystal-switch" style="flex:1;" type="button">Gravity Lock: OFF</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub 3: Visual Gesture Guide -->
+            <div id="sub-int-guide" class="sub-section host-only">
+              <div class="card">
+                <div class="card-t"><span>Palm Wheel &amp; Panel Gestures</span><span class="badge ok">Auto-Routed</span></div>
+                <div class="gest-grid">
+                  <div class="gest-card" data-gest="PALM"><div class="gest-ico">🖐️</div><div><b>Open Palm → Quick Wheel</b><div class="muted">Hold open palm 0.38s for Voice AI, Explode, AR Panel &amp; Models.</div></div></div>
+                  <div class="gest-card" data-gest="THUMBS_UP"><div class="gest-ico">👍</div><div><b>Thumbs Up → AI Voice</b><div class="muted">Hold 1.0s anytime to wake Host Voice AI.</div></div></div>
+                  <div class="gest-card" data-gest="PANEL_CLICK"><div class="gest-ico">☝️</div><div><b>Point / Gaze + Pinch</b><div class="muted">Aim at any button and quick-pinch or dwell 0.42s.</div></div></div>
+                  <div class="gest-card" data-gest="PANEL_DRAG"><div class="gest-ico">👌</div><div><b>OK Pinch Title Drag</b><div class="muted">Grab titlebar to reposition vertical AR Panel in 3D space.</div></div></div>
+                  <div class="gest-card" data-gest="PANEL_SWIPE"><div class="gest-ico">👋</div><div><b>Air Swipe Pages</b><div class="muted">Flick palm left/right to flip Controls → Spawn → Keyboard.</div></div></div>
+                  <div class="gest-card" data-gest="PINCH"><div class="gest-ico">🤏</div><div><b>Pinch (Obj Move / Rot)</b><div class="muted">Slides hologram on board (AR) or rotates in 3D Studio.</div></div></div>
+                  <div class="gest-card" data-gest="FIST"><div class="gest-ico">✊</div><div><b>Fist (Rot &amp; Height)</b><div class="muted">Drag left/right to spin Y, up/down to lift Height Y.</div></div></div>
+                  <div class="gest-card" data-gest="PEACE"><div class="gest-ico">✌️</div><div><b>Peace / 2-Hand Scale</b><div class="muted">Move up/down or spread 2-hand pinch to resize.</div></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- HUB 4: VOICE AI -->
           <div id="pane-voice" class="tab-pane">
-            <!-- Viewer-Only Read-Only 3D Voice Chat Display Toggle -->
             <div class="card viewer-only" style="border-color:rgba(34,211,238,0.4);">
               <div class="card-t">
                 <span>Live 3D Voice Chat (Synced from Host)</span>
@@ -590,18 +571,50 @@
               <div class="row">
                 <button id="btn-viewer-3dchat-toggle" class="btn primary sm" style="flex:1;" type="button">3D Voice Chat: ON</button>
               </div>
-              <div class="muted">Shows the Host's ongoing and last AI conversation floating transparently in 3D, AR, VR, and XR space without blocking your view.</div>
+              <div class="muted">Shows the Host's ongoing and last AI conversation floating transparently in 3D, AR, VR, and XR space.</div>
+            </div>
+            <div id="voice-ai-mount" class="host-only" style="display:flex;flex-direction:column;gap:9px;"></div>
+          </div>
+
+          <!-- HUB 5: ROOM (SYNC & QR / DEVICES & CAM) -->
+          <div id="pane-sync" class="tab-pane">
+            <div class="sub-pills no-scroll" data-group="room">
+              <button class="sub-pill active" data-sub="room-sync" type="button">Sync &amp; QR</button>
+              <button class="sub-pill" data-sub="room-devices" type="button">Devices &amp; Cam</button>
             </div>
 
-            <!-- Host Voice AI Console mounts cleanly inside #voice-ai-mount -->
-            <div id="voice-ai-mount" class="host-only" style="display:flex;flex-direction:column;gap:9px;"></div>
+            <div id="sub-room-sync" class="sub-section active">
+              <div class="card">
+                <div class="card-t">
+                  <span>Room <b id="room-code-disp" class="mono" style="color:#fff;">------</b></span>
+                  <span id="room-role-disp" class="badge cyan">HOST</span>
+                </div>
+                <div class="row" style="justify-content:space-between;">
+                  <span id="room-dev-disp" class="muted">Device: --</span>
+                  <span id="sync-status" class="badge warn">Local Mode</span>
+                </div>
+                <div class="row">
+                  <button id="btn-copy-code" class="btn sm primary" type="button">Copy Code</button>
+                  <button id="btn-copy-link" class="btn sm emerald" type="button">Copy Invite Link</button>
+                  <button id="btn-room-leave" class="btn sm danger" type="button">Leave / Switch</button>
+                </div>
+                <div class="muted">Each device gets a unique session ID. Only the Host edits 3D models &amp; board dimensions—Viewers sync automatically.</div>
+              </div>
+            </div>
+
+            <div id="sub-room-devices" class="sub-section">
+              <div class="card">
+                <div class="card-t"><span>Joined Devices &amp; Live Peer Cam</span><span id="dev-count" class="badge ok">1 online</span></div>
+                <div id="dev-list" class="obj-list"><div class="muted">Connecting to room…</div></div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
     </section>
   </div>
 
-  <!-- STAGE 1: INSTANT VANILLA BOOT, TOOLS POPOVER & ERROR GUARD -->
+  <!-- STAGE 1: INSTANT VANILLA BOOT, 5-HUB ROUTER & ERROR GUARD -->
   <script>
     (function () {
       const $ = (id) => document.getElementById(id);
@@ -662,19 +675,53 @@
         }
       });
 
+      // Sub-Pill Router inside each 5-Hub Pane
+      window.selectSubPill = function (subId) {
+        const pill = document.querySelector(`.sub-pill[data-sub="${subId}"]`);
+        if (!pill) return;
+        const bar = pill.closest('.sub-pills');
+        const pane = pill.closest('.tab-pane');
+        if (!bar || !pane) return;
+
+        bar.querySelectorAll('.sub-pill').forEach((b) => b.classList.toggle('active', b === pill));
+        pane.querySelectorAll('.sub-section').forEach((sec) => {
+          const match = sec.id === 'sub-' + subId || sec.dataset.subTarget === subId;
+          sec.classList.toggle('active', match);
+        });
+        window.dispatchEvent(new CustomEvent('spatialsync:ui-change'));
+      };
+
+      document.querySelectorAll('.sub-pill').forEach((pill) => {
+        pill.addEventListener('click', () => window.selectSubPill(pill.dataset.sub));
+      });
+
+      // 5-Hub Tab Router (Backward-compatible with legacy tab IDs: scan, xr, spatial)
       window.selectDrawerTab = function (tabId) {
-        const mapped = tabId === 'spatial' ? 'vision' : tabId;
+        let targetTab = tabId;
+        let targetSub = null;
+        if (tabId === 'scan') { targetTab = 'board'; targetSub = 'space-scan'; }
+        else if (tabId === 'xr') { targetTab = 'vision'; targetSub = 'int-xr'; }
+        else if (tabId === 'spatial') { targetTab = 'vision'; targetSub = 'int-hands'; }
+
         document.querySelectorAll('#drawer-tabs .tab-btn').forEach((b) => {
-          b.classList.toggle('active', b.dataset.tab === mapped);
+          b.classList.toggle('active', b.dataset.tab === targetTab);
         });
         document.querySelectorAll('#drawer-body .tab-pane').forEach((p) => {
-          p.classList.toggle('active', p.id === 'pane-' + mapped);
+          p.classList.toggle('active', p.id === 'pane-' + targetTab);
         });
+
+        // If viewer opens Interact, default to XR & Optics sub-pill
+        if (targetTab === 'vision' && document.body.classList.contains('role-viewer')) {
+          targetSub = 'int-xr';
+        }
+        if (targetSub) window.selectSubPill(targetSub);
+
         const body = $('drawer-body');
         if (body && body.classList.contains('hidden')) {
           body.classList.remove('hidden');
           $('btn-drawer-toggle')?.classList.remove('collapsed');
         }
+        window.dispatchEvent(new CustomEvent('spatialsync:ui-change'));
       };
 
       document.querySelectorAll('#drawer-tabs .tab-btn').forEach((btn) => {
@@ -687,6 +734,7 @@
           const body = $('drawer-body');
           const collapsed = body.classList.toggle('hidden');
           toggleBtn.classList.toggle('collapsed', collapsed);
+          window.dispatchEvent(new CustomEvent('spatialsync:ui-change'));
         });
       }
 
@@ -719,11 +767,14 @@
         if (el) el.addEventListener('click', () => callAction(fn));
       });
 
-      $('badge-peers')?.addEventListener('click', () => window.selectDrawerTab('sync'));
+      $('badge-peers')?.addEventListener('click', () => {
+        window.selectDrawerTab('sync');
+        window.selectSubPill('room-devices');
+      });
     })();
   </script>
 
-  <!-- FIREBASE CLOUD SYNC CONFIG (MULTI-PHONE WI-FI / 5G ROOMS) -->
+  <!-- FIREBASE CLOUD SYNC CONFIG -->
   <script>
     window.__app_id = 'charuco-syncar-pro';
     window.__firebase_config = {
@@ -737,7 +788,7 @@
     };
   </script>
 
-  <!-- STAGE 2: MODULAR ES ENGINE ENTRY (MATCHES "Js/" FOLDER) -->
+  <!-- STAGE 2: MODULAR ES ENGINE ENTRY -->
   <script type="module">
     (async () => {
       const files = ['./Js/state.js', './Js/charuco.js', './Js/scene3d.js', './Js/spatial_ai.js', './Js/sync_main.js'];
@@ -755,6 +806,7 @@
       }
       try {
         await import('./Js/sync_main.js');
+        import('./Js/ui_liquid.js').catch(() => {});
       } catch (err) {
         window.showBootError('Module error: ' + (err?.message || String(err)));
       }
