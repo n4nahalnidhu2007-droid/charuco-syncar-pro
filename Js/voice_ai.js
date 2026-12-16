@@ -19,6 +19,7 @@ import { createThinkingOrb3D, drawMiniOrb2D, createMiniOrb2D } from './thinking_
 import { SpatialOS, toggleARScreen } from './spatial_ai.js';
 import { DepthOcclusion } from './depth_occlusion.js';
 import { AIDepthEngine } from './ai_depth.js';
+import { TeachingHUD } from './teaching_hud.js';
 
 const VOICE_PREFS_KEY = 'spacialsync_voice_prefs_v6';
 const GEMINI_KEY_STORAGE = 'spacialsync_gemini_key_v1';
@@ -59,15 +60,18 @@ const COLOR_MAP = {
 };
 
 const PRESET_ALIASES = [
-  { id: 'gyro',     name: 'Gyro-Core',   words: ['gyro', 'gyroscope', 'gyro core', 'core'] },
-  { id: 'pavilion', name: 'Pavilion',    words: ['pavilion', 'building', 'gazebo', 'structure'] },
-  { id: 'atom',     name: 'Solar Atom',  words: ['solar atom', 'atom', 'molecule', 'orbit'] },
-  { id: 'drone',    name: 'Cyber Drone', words: ['cyber drone', 'drone', 'quadcopter', 'uav'] }
+  { id: 'motor',    name: '2-Stroke Engine', color: '#38bdf8', spin: false, words: ['2 stroke engine', 'two stroke engine', 'working motor', 'engine', 'motor', 'piston'] },
+  { id: 'heart',    name: 'Beating Heart',   color: '#fb7185', spin: false, words: ['beating heart', 'human heart', 'heart', 'anatomy'] },
+  { id: 'building', name: 'Smart Tower',     color: '#22d3ee', spin: false, words: ['smart tower', 'smart building', 'architecture building', 'building', 'skyscraper', 'tower'] },
+  { id: 'gyro',     name: 'Gyro-Core',       color: '#22d3ee', spin: true,  words: ['gyro', 'gyroscope', 'gyro core', 'core'] },
+  { id: 'pavilion', name: 'Pavilion',        color: '#22d3ee', spin: true,  words: ['pavilion', 'gazebo', 'structure'] },
+  { id: 'atom',     name: 'Solar Atom',      color: '#22d3ee', spin: true,  words: ['solar atom', 'atom', 'molecule', 'orbit'] },
+  { id: 'drone',    name: 'Cyber Drone',     color: '#22d3ee', spin: true,  words: ['cyber drone', 'drone', 'quadcopter', 'uav'] }
 ];
 
 const PHONETIC_FIXES = [
   [/\b(write|wright|ride)\b/g, 'right'],
-  [/\b(read|rad)\s+(sphere|cube|box|rocket|cone|pyramid|ball|tree|house|table|chair|ring|torus|crystal|drone|atom|gyro|pavilion)\b/g, 'red $2'],
+  [/\b(read|rad)\s+(sphere|cube|box|rocket|cone|pyramid|ball|tree|house|table|chair|ring|torus|crystal|drone|atom|gyro|pavilion|heart|engine|motor|tower)\b/g, 'red $2'],
   [/\b(fear|spear|steer|peer|sphere's)\b/g, 'sphere'],
   [/\b(cute|coop|cub)\b/g, 'cube'],
   [/\b(jai\s*ro|jairo|jiro|euro|hero)\s*(core)?\b/g, 'gyro'],
@@ -147,7 +151,7 @@ function getActiveCam() {
 }
 
 /* =========================================================================
-   3D VOLUMETRIC THINKING ORB COMPANION (REPLACES SOLID VISOR BUDDY)
+   3D VOLUMETRIC THINKING ORB COMPANION
    ========================================================================= */
 const VoiceBuddy3D = (() => {
   const orb = createThinkingOrb3D({ radius: 0.024 });
@@ -434,6 +438,35 @@ function parseSingleLocalClause(rawClause) {
   const inlineTarget = findInlineTargetInText(core);
   const inlinePin = findInlinePinInText(core);
 
+  // Teaching Mode Controls (Play/Pause, Slow-Mo, X-Ray Shell, Flow, Labels)
+  if (/\b(pause simulation|pause engine|pause heart|pause model|freeze simulation)\b/.test(core)) {
+    return { type: 'teaching', patch: { playing: false }, label: 'Simulation Paused' };
+  }
+  if (/\b(resume simulation|play simulation|start simulation|start engine|play model)\b/.test(core)) {
+    return { type: 'teaching', patch: { playing: true }, label: 'Simulation Playing' };
+  }
+  if (/\b(slow motion|slow mo|super slow|1\/10)\b/.test(core)) {
+    return { type: 'teaching', patch: { slowMo: 0.1 }, label: 'Slow Motion (1/10x)' };
+  }
+  if (/\b(normal speed|full speed|real time|1x speed)\b/.test(core)) {
+    return { type: 'teaching', patch: { slowMo: 1.0 }, label: 'Normal Speed (1x)' };
+  }
+  if (/\b(x ray|xray|outer shell|shell|cutaway)\b/.test(core)) {
+    if (/\b(hide|off|remove|disable)\b/.test(core)) return { type: 'teaching', patch: { showShell: false }, label: 'X-Ray Shell Hidden' };
+    if (/\b(show|on|enable)\b/.test(core)) return { type: 'teaching', patch: { showShell: true }, label: 'X-Ray Shell Shown' };
+    return { type: 'teaching', toggle: 'showShell', label: 'Toggled X-Ray Shell' };
+  }
+  if (/\b(flow particles|flow|airflow|blood flow|pressure wave)\b/.test(core)) {
+    if (/\b(hide|off|disable)\b/.test(core)) return { type: 'teaching', patch: { showFlow: false }, label: 'Flow Hidden' };
+    if (/\b(show|on|enable)\b/.test(core)) return { type: 'teaching', patch: { showFlow: true }, label: 'Flow Shown' };
+    return { type: 'teaching', toggle: 'showFlow', label: 'Toggled Flow' };
+  }
+  if (/\b(teaching labels|callouts|labels|annotations)\b/.test(core)) {
+    if (/\b(hide|off|disable)\b/.test(core)) return { type: 'teaching', patch: { showLabels: false }, label: 'Labels Hidden' };
+    if (/\b(show|on|enable)\b/.test(core)) return { type: 'teaching', patch: { showLabels: true }, label: 'Labels Shown' };
+    return { type: 'teaching', toggle: 'showLabels', label: 'Toggled Labels' };
+  }
+
   // Room-Scale Workspace & Spatial Pins
   if (/\b(room mode|room scale|room workspace|unlock room|4 meter|4m)\b/.test(core)) {
     return { type: 'workspace_scope', value: 'room' };
@@ -540,7 +573,14 @@ function parseSingleLocalClause(rawClause) {
 
   if (/\b(duplicate|clone|copy)\b/.test(core)) return { type: 'duplicate', target: inlineTarget };
   if (/\b(hide|invisible)\b/.test(core) && !/\b(panel|overlay)\b/.test(core)) return { type: 'visibility', value: false, target: inlineTarget };
-  if (/\b(show|unhide)\b/.test(core) && !/\b(panel|overlay|qr|inferno)\b/.test(core)) return { type: 'visibility', value: true, target: inlineTarget };
+  if (/\b(show|unhide)\b/.test(core) && !/\b(panel|overlay|qr|inferno)\b/.test(core)) {
+    for (const pr of PRESET_ALIASES) {
+      if (pr.words.some((w) => core.includes(w))) {
+        return { type: 'spawn', kind: 'preset', modelId: pr.id, name: pr.name, color: pr.color || '#22d3ee', spin: pr.spin, sc: 1.0, slot: extractPlacementSlot(core), pin: inlinePin?.name || null };
+      }
+    }
+    return { type: 'visibility', value: true, target: inlineTarget };
+  }
 
   if (/\b(select|pick|choose|focus|switch to)\b/.test(core) || /^(next|previous)\b/.test(core)) {
     if (/\bnext\b/.test(core)) return { type: 'select_cycle', dir: 1 };
@@ -565,7 +605,7 @@ function parseSingleLocalClause(rawClause) {
 
     for (const pr of PRESET_ALIASES) {
       if (pr.words.some((w) => core.includes(w))) {
-        return { type: 'spawn', kind: 'preset', modelId: pr.id, name: pr.name, color: colInfo?.hex || '#22d3ee', sc, slot, pin: inlinePin?.name || null };
+        return { type: 'spawn', kind: 'preset', modelId: pr.id, name: pr.name, color: colInfo?.hex || pr.color || '#22d3ee', spin: pr.spin, sc, slot, pin: inlinePin?.name || null };
       }
     }
 
@@ -694,6 +734,23 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
 
   for (const a of actions) {
     if (!a || !a.type) continue;
+
+    if (a.type === 'teaching') {
+      const cur = TeachingHUD.getState();
+      const patch = { ...(a.patch || {}) };
+      if (a.toggle && Object.prototype.hasOwnProperty.call(cur, a.toggle)) {
+        patch[a.toggle] = !cur[a.toggle];
+      }
+      if (typeof a.playing === 'boolean') patch.playing = a.playing;
+      if (Number.isFinite(a.slowMo)) patch.slowMo = a.slowMo;
+      if (Number.isFinite(a.speed)) patch.speed = a.speed;
+      if (typeof a.showShell === 'boolean') patch.showShell = a.showShell;
+      if (typeof a.showFlow === 'boolean') patch.showFlow = a.showFlow;
+      if (typeof a.showLabels === 'boolean') patch.showLabels = a.showLabels;
+      TeachingHUD.setControl(patch);
+      summaries.push(a.label || 'Updated Teaching Mode');
+      continue;
+    }
 
     if (a.type === 'workspace_scope') {
       setWorkspaceScope(a.value === 'room' ? 'room' : 'board');
@@ -870,16 +927,17 @@ function executeSpatialActions(actions, { skipUndo = false } = {}) {
     if (a.type === 'spawn') {
       const count = clamp(Math.round(Number(a.count) || 1), 1, 4);
       const b = getWorkspaceBounds();
+      const isTeachPreset = a.kind === 'preset' && ['motor', 'heart', 'building'].includes(a.modelId);
       for (let i = 0; i < count; i++) {
         const coords = computePlacementSlotCoords(a.slot, a.pin);
         const overrides = {
           kind: a.kind || 'preset',
-          modelId: a.modelId || a.shape || 'gyro',
+          modelId: a.modelId || a.shape || 'motor',
           name: (a.name || '3D Object').slice(0, 22),
-          color: a.color || '#22d3ee',
+          color: a.color || '#38bdf8',
           sc: clamp(Number(a.sc) || 1.0, 0.3, 2.5),
           wf: Boolean(a.wf),
-          spin: a.spin !== undefined ? Boolean(a.spin) : (a.kind === 'preset')
+          spin: a.spin !== undefined ? Boolean(a.spin) : (a.kind === 'preset' && !isTeachPreset)
         };
         if (a.spec) overrides.spec = a.spec;
         if (coords) {
@@ -1060,6 +1118,7 @@ function buildSlimAppContext() {
     peers: (STATE.participants || []).length || 1,
     board: `${(STATE.boardConfig.sheetW_mm / 10).toFixed(0)}x${(STATE.boardConfig.sheetH_mm / 10).toFixed(0)}cm`,
     panel: STATE.arScreenOn,
+    teaching: TeachingHUD.exportSyncState(),
     pins: (STATE.spatialPins || []).map((p) => ({ n: p.name, p: [p.px, p.py, p.pz] })),
     objs: STATE.objects.map((o) => ({
       id: o.id, n: o.name, m: o.modelId, sel: o.id === STATE.selectedId, p: [o.px, o.py, o.pz], s: o.sc, c: o.color
@@ -1073,14 +1132,17 @@ Return ONLY valid JSON: {"reply":"short 4-14 word reply","actions":[...],"endCon
 Set "endConversation":true if the user says goodbye, thanks/that's all, off now, stop listening, stop talking, or wraps up.
 IMPORTANT: Any object action can include "target":"exact object name or id" to select & act on it, and "pin":"exact spatial pin name" to place/move at a named 3D pin.
 Action types:
+- teaching mode controls:
+  {"type":"teaching","playing":true|false,"slowMo":0.1|0.25|1,"showShell":true|false,"showFlow":true|false,"showLabels":true|false}
 - room workspace & pins:
   {"type":"workspace_scope","value":"board|room"}
   {"type":"room_grid","value":true|false}
   {"type":"pin_add","name":"Desk","slot":"auto|center|left|right|front|back"}
   {"type":"pin_clear"}
-- spawn preset: {"type":"spawn","kind":"preset","modelId":"gyro|pavilion|atom|drone","name":"...","color":"#hex","sc":1,"slot":"auto|center|left|right|front|back","pin":"optional pin name","count":1}
+- spawn preset (flagship teaching models: motor, heart, building; legacy: gyro, pavilion, atom, drone):
+  {"type":"spawn","kind":"preset","modelId":"motor|heart|building|gyro|pavilion|atom|drone","name":"...","color":"#hex","sc":1,"slot":"auto|center|left|right|front|back","pin":"optional pin name","count":1}
 - spawn shape: {"type":"spawn","kind":"text3d","shape":"sphere|cube|cylinder|cone|torus|pyramid|icosahedron|table|chair|house|tree|rocket|snowman","mat":"matte|metal|glass|glow","name":"...","color":"#hex","sc":1,"slot":"auto|center|left|right|front|back","pin":"optional pin name","count":1}
-- select: {"type":"select","target":"Gyro-Core"} or {"type":"select_cycle","dir":1}
+- select: {"type":"select","target":"2-Stroke Engine"} or {"type":"select_cycle","dir":1}
 - move: {"type":"move","target":"optional name","rightMm":40,"fwdMm":0,"upMm":0} OR {"type":"move","target":"optional","slot":"left|right|front|back|center"} OR {"type":"move","target":"optional","pin":"Desk"}
 - delete: {"type":"delete","target":"optional name (omit to delete selected)"} OR {"type":"clear_all"}
 - build precision B-rep CAD part (PREFERRED for mechanical parts, flanges, brackets, enclosures, mounts, beveled parts in mm):
@@ -1476,7 +1538,7 @@ export const VoiceAI = (() => {
     if (!chatLogEl) chatLogEl = $('ai-chat-log');
     if (!chatLogEl) return;
     if (!chatMessages.length) {
-      chatLogEl.innerHTML = `<div class="ai-empty muted">Tap <b>Start Conversation</b>, say <b>"Drop a pin called Desk"</b>, or hold <b>👍 Thumbs Up (1.0s)</b>!</div>`;
+      chatLogEl.innerHTML = `<div class="ai-empty muted">Tap <b>Start Conversation</b>, say <b>"Show beating heart"</b> or <b>"Slow motion"</b>, or hold <b>👍 Thumbs Up (1.0s)</b>!</div>`;
       return;
     }
     chatLogEl.innerHTML = chatMessages.map((m) => {
@@ -1859,7 +1921,7 @@ export const VoiceAI = (() => {
       }
     }
 
-    const hint = 'Try "room mode", "drop a pin called Desk", "build Sculta flange", or paste a free Gemini key below.';
+    const hint = 'Try "show beating heart", "slow motion", "hide x-ray", "room mode", or paste a free Gemini key below.';
     pushChatBubble('bot', hint, { model: 'Local' });
     VoiceBuddy3D.setState('idle');
     VoiceChat3D.setState({ status: 'idle', liveRole: 'ai', liveText: hint }, { immediate: true });
@@ -1966,16 +2028,17 @@ export const VoiceAI = (() => {
         </div>
         <div id="ai-chat-log" class="ai-chat-log no-scroll"></div>
         <div class="ai-sugg-row no-scroll">
+          <button type="button" class="ai-sugg-btn" data-prompt="Show beating heart">+ Beating Heart</button>
+          <button type="button" class="ai-sugg-btn" data-prompt="Show smart tower">+ Smart Tower</button>
+          <button type="button" class="ai-sugg-btn" data-prompt="Slow motion">Slow Motion</button>
+          <button type="button" class="ai-sugg-btn" data-prompt="Hide x-ray">Hide X-Ray</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Room mode">Room Mode (4m)</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Drop a pin on the left called Desk">+ Pin: Desk</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Build Sculta flange">+ Sculta Flange</button>
-          <button type="button" class="ai-sugg-btn" data-prompt="Export STEP">Export STEP</button>
-          <button type="button" class="ai-sugg-btn" data-prompt="Model a phone stand with a slot and cable hole">+ CAD Phone Stand</button>
-          <button type="button" class="ai-sugg-btn" data-prompt="Add a gold rocket on the left">+ Gold Rocket</button>
           <button type="button" class="ai-sugg-btn" data-prompt="Undo">Undo</button>
         </div>
         <div class="row">
-          <input id="inp-voice-cmd" class="inp" style="flex:1;min-width:140px;" placeholder="Ask AI or give any voice/room command..." />
+          <input id="inp-voice-cmd" class="inp" style="flex:1;min-width:140px;" placeholder="Ask AI or give any voice/teaching command..." />
           <button id="btn-voice-panel-listen" class="btn primary sm" type="button">Start Conversation</button>
           <button id="btn-voice-run-txt" class="btn emerald sm" type="button">Send</button>
         </div>
