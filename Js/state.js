@@ -129,6 +129,9 @@ export const STATE = {
 
   arScreenOn: false,
   arPanelPage: 0,
+  arPanelFollow: true,
+  arPanelCompact: false,
+  palmWheelOn: true,
   gazePinchOn: true,
   gazeDwellOn: true,
   arTypedText: ''
