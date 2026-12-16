@@ -34,6 +34,7 @@ import { TEACHING_MODELS_META } from './teaching_models.js';
 import { TeachingHUD } from './teaching_hud.js';
 import { ScreenRecorder } from './screen_recorder.js';
 import { PeerCam } from './peer_cam.js';
+import { StudioFX } from './studio_fx.js';
 
 MODE_NAMES.xr = 'ARCore XR';
 MODE_NAMES.ios_xr = 'Spatial XR';
@@ -424,7 +425,6 @@ function updatePeerCamButtonsUI() {
 }
 
 function mountDemoStudioUI() {
-  // 1. Top HUD "Rec" Pill
   const hudRight = document.querySelector('.hud-right');
   if (hudRight && !$('btn-studio-rec')) {
     const recBtn = document.createElement('button');
@@ -442,7 +442,6 @@ function mountDemoStudioUI() {
     hudRight.insertBefore(recBtn, $('btn-app-fullscreen') || $('btn-tools-menu') || null);
   }
 
-  // 2. Quick Tools Studio Options (Mic, Full-Tab, Layout)
   const pop = $('hud-tools-popover');
   if (pop && !$('studio-tools-row')) {
     const row = document.createElement('div');
@@ -478,7 +477,6 @@ function mountDemoStudioUI() {
     });
   }
 
-  // 3. Sync Room Multi-Cam Director Bar (above #dev-list)
   const devList = $('dev-list');
   if (devList && devList.parentElement && !$('peer-cam-bar')) {
     const bar = document.createElement('div');
@@ -1691,6 +1689,7 @@ function animate(now) {
   if (frameIdx % 6 === 0 && $('pane-scan')?.classList.contains('active')) renderRadarSVG();
 
   stepSceneObjects(dt, now);
+  StudioFX.update(dt, now);
 
   if (activeTeachingRuntime && anchorGroup.visible && STATE.mode !== 'vr') {
     try {
@@ -1758,6 +1757,8 @@ function bootApp() {
     loadSavedPrefs();
     if ($('inp-lobby-name')) $('inp-lobby-name').value = STATE.deviceName;
     if ($('lobby-dev-id-tag')) $('lobby-dev-id-tag').textContent = `ID: ${STATE.deviceId.slice(-6).toUpperCase()}`;
+
+    StudioFX.init({ scene, camera, controls, selectionRing });
 
     PeerCam.init({
       anchorGroup,
