@@ -1,6 +1,7 @@
 /* =========================================================================
    SpatialSync — WebRTC Multi-Cam Peer Director & 6-DoF Frustum Engine
    Uses existing Firestore room for signaling + Google public STUN.
+   Supports live Solo | PiP | Split (50/50) | Full Peer viewport switching.
    ========================================================================= */
 
 import * as THREE from 'three';
@@ -42,7 +43,6 @@ function drawCover(ctx, src, dw, dh, mirror = false) {
 function createFrustumMesh(colorHex = 0x38bdf8) {
   const g = new THREE.Group();
 
-  // Wireframe camera pyramid
   const coneGeo = new THREE.ConeGeometry(0.045, 0.08, 4, 1, true);
   coneGeo.rotateX(Math.PI * 0.5);
   coneGeo.rotateZ(Math.PI * 0.25);
@@ -57,7 +57,6 @@ function createFrustumMesh(colorHex = 0x38bdf8) {
   const pyramid = new THREE.Mesh(coneGeo, wireMat);
   g.add(pyramid);
 
-  // Glowing lens dot
   const dot = new THREE.Mesh(
     new THREE.SphereGeometry(0.011, 12, 12),
     new THREE.MeshBasicMaterial({ color: 0x34d399 })
@@ -86,9 +85,12 @@ class PeerCamDirector {
 
     // Watch (Host <- Viewer)
     this.watching = false;
+    this.hasRemoteVideo = false;
     this.remotePeerName = 'Peer AR';
     this.remoteVideoEl = null;
     this.monitorCardEl = null;
+    this.floatingBarEl = null;
+    this.layout = 'pip'; // 'solo' | 'pip' | 'split' | 'peer'
 
     // WebRTC state
     this.pc = null;
@@ -101,6 +103,21 @@ class PeerCamDirector {
     this.frustumsRoot = new THREE.Group();
     this.frustumsRoot.name = 'PeerFrustumsRoot';
     this.frustumMap = new Map();
+
+    // Keep Split / Full responsive on rotation/resize & synced with ScreenRecorder
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', () => {
+        if (this.hasRemoteVideo && (this.layout === 'split' || this.layout === 'peer')) {
+          this._applyViewportLayout(this.layout);
+        }
+      });
+      window.addEventListener('spatialsync:layout', (e) => {
+        const lay = e?.detail?.layout;
+        if (lay && this.hasRemoteVideo && lay !== this.layout) {
+          this.setLayout(lay, { emit: false });
+        }
+      });
+    }
   }
 
   init({ fbDb, fbFns, appId, anchorGroup, onRemoteStream, onLayoutRequest } = {}) {
@@ -118,6 +135,7 @@ class PeerCamDirector {
 
   isSharing() { return this.sharing; }
   isWatching() { return this.watching; }
+  getLayout() { return this.layout; }
 
   _getSignalDocRef() {
     if (!this.fbDb || !this.fbFns || !STATE.roomCode) return null;
@@ -132,9 +150,6 @@ class PeerCamDirector {
     );
   }
 
-  /**
-   * Called at the end of animate() ONLY when Viewer is actively sharing AR View.
-   */
   captureBroadcastFrame(sources = {}) {
     if (!this.sharing) return;
     const now = performance.now();
@@ -323,27 +338,30 @@ class PeerCamDirector {
     }
   }
 
-  _attachRemoteStream(stream, label) {
+  _resetHostViewportShift() {
+    ['ar-video', 'gl-canvas', 'overlay-canvas'].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.style.transform = '';
+      el.style.transition = '';
+    });
+  }
+
+  _ensureMonitorDOM() {
     if (!this.monitorCardEl) {
       const card = document.createElement('div');
       card.id = 'peer-cam-monitor';
-      card.style.cssText = [
-        'position:fixed;right:14px;bottom:86px;z-index:880;width:210px;',
-        'background:rgba(15,23,42,0.88);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);',
-        'border:1px solid rgba(56,189,248,0.45);border-radius:14px;overflow:hidden;',
-        'box-shadow:0 12px 32px rgba(0,0,0,0.5);color:#f8fafc;font-family:Inter,sans-serif;'
-      ].join('');
-
       card.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;padding:5px 8px;background:rgba(2,6,23,0.65);font-size:11px;font-weight:700;">
-          <span id="peer-cam-title" style="color:#6ee7b7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">📡 ${label}</span>
-          <button id="peer-cam-close" type="button" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:12px;">✕</button>
+        <div id="peer-cam-hdr" style="display:flex;justify-content:space-between;align-items:center;padding:5px 8px;background:rgba(2,6,23,0.72);font-size:11px;font-weight:700;">
+          <span id="peer-cam-title" style="color:#6ee7b7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">📡 Peer AR</span>
+          <button id="peer-cam-close" type="button" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:13px;padding:0 2px;">✕</button>
         </div>
-        <video id="peer-cam-video" autoplay playsinline muted style="width:100%;height:118px;object-fit:cover;display:block;background:#000;"></video>
-        <div style="display:flex;gap:4px;padding:5px;background:rgba(2,6,23,0.55);">
-          <button data-lay="pip" type="button" style="flex:1;background:rgba(56,189,248,0.22);border:1px solid rgba(56,189,248,0.4);color:#bae6fd;border-radius:6px;padding:3px;font-size:10px;font-weight:700;cursor:pointer;">PiP</button>
-          <button data-lay="split" type="button" style="flex:1;background:rgba(56,189,248,0.22);border:1px solid rgba(56,189,248,0.4);color:#bae6fd;border-radius:6px;padding:3px;font-size:10px;font-weight:700;cursor:pointer;">Split</button>
-          <button data-lay="peer" type="button" style="flex:1;background:rgba(56,189,248,0.22);border:1px solid rgba(56,189,248,0.4);color:#bae6fd;border-radius:6px;padding:3px;font-size:10px;font-weight:700;cursor:pointer;">Full</button>
+        <video id="peer-cam-video" autoplay playsinline muted style="width:100%;height:122px;object-fit:cover;display:block;background:#000;"></video>
+        <div id="peer-cam-btns" style="display:flex;gap:4px;padding:5px;background:rgba(2,6,23,0.65);">
+          <button data-lay="solo" type="button">Solo</button>
+          <button data-lay="pip" type="button">PiP</button>
+          <button data-lay="split" type="button">Split</button>
+          <button data-lay="peer" type="button">Full</button>
         </div>
       `;
       document.body.appendChild(card);
@@ -352,29 +370,170 @@ class PeerCamDirector {
 
       card.querySelector('#peer-cam-close')?.addEventListener('click', () => this.stopAll());
       card.querySelectorAll('button[data-lay]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          this.onLayoutRequest?.(btn.dataset.lay);
-        });
+        btn.addEventListener('click', () => this.setLayout(btn.dataset.lay));
       });
     }
 
+    if (!this.floatingBarEl) {
+      const bar = document.createElement('div');
+      bar.id = 'peer-layout-bar';
+      bar.style.cssText = [
+        'position:fixed;top:62px;right:14px;z-index:42;display:none;align-items:center;gap:5px;',
+        'padding:5px 8px;border-radius:999px;background:rgba(15,23,42,0.88);',
+        'backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);',
+        'border:1px solid rgba(56,189,248,0.45);box-shadow:0 8px 24px rgba(0,0,0,0.45);',
+        'font-family:Inter,sans-serif;'
+      ].join('');
+      bar.innerHTML = `
+        <span style="font-size:11px;font-weight:700;color:#6ee7b7;padding:0 4px;">📡</span>
+        <button data-lay="solo" type="button">Solo</button>
+        <button data-lay="pip" type="button">PiP</button>
+        <button data-lay="split" type="button">Split</button>
+        <button data-lay="peer" type="button">Full</button>
+        <button id="peer-bar-close" type="button" style="background:rgba(239,68,68,0.22);border:1px solid rgba(239,68,68,0.45);color:#fca5a5;border-radius:999px;padding:3px 7px;font-size:11px;font-weight:700;cursor:pointer;">✕</button>
+      `;
+      document.body.appendChild(bar);
+      this.floatingBarEl = bar;
+
+      bar.querySelector('#peer-bar-close')?.addEventListener('click', () => this.stopAll());
+      bar.querySelectorAll('button[data-lay]').forEach((btn) => {
+        btn.addEventListener('click', () => this.setLayout(btn.dataset.lay));
+      });
+    }
+  }
+
+  _styleLayoutButtons(activeLayout) {
+    const apply = (root) => {
+      if (!root) return;
+      root.querySelectorAll('button[data-lay]').forEach((btn) => {
+        const on = btn.dataset.lay === activeLayout;
+        btn.style.cssText = [
+          'flex:1;border-radius:7px;padding:4px 7px;font-size:10.5px;font-weight:700;cursor:pointer;',
+          on
+            ? 'background:rgba(56,189,248,0.88);border:1px solid #bae6fd;color:#07090f;'
+            : 'background:rgba(255,255,255,0.09);border:1px solid rgba(255,255,255,0.18);color:#e2e8f0;'
+        ].join('');
+      });
+    };
+    apply(this.monitorCardEl);
+    apply(this.floatingBarEl);
+  }
+
+  _applyViewportLayout(nextLayout) {
+    if (!this.monitorCardEl || !this.remoteVideoEl) return;
+    const card = this.monitorCardEl;
+    const hdr = card.querySelector('#peer-cam-hdr');
+    const btns = card.querySelector('#peer-cam-btns');
+    const vid = this.remoteVideoEl;
+    const isPortrait = window.innerHeight > window.innerWidth;
+
+    this._resetHostViewportShift();
+
+    if (nextLayout === 'solo') {
+      // Compact corner chip; WebRTC stays alive in background
+      card.style.cssText = [
+        'position:fixed;right:14px;bottom:86px;z-index:42;width:auto;',
+        'background:rgba(15,23,42,0.88);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);',
+        'border:1px solid rgba(56,189,248,0.45);border-radius:14px;overflow:hidden;',
+        'box-shadow:0 10px 26px rgba(0,0,0,0.45);color:#f8fafc;font-family:Inter,sans-serif;display:block;'
+      ].join('');
+      if (hdr) hdr.style.display = 'flex';
+      if (btns) btns.style.display = 'flex';
+      vid.style.cssText = 'width:1px;height:1px;opacity:0.01;position:absolute;pointer-events:none;';
+      if (this.floatingBarEl) this.floatingBarEl.style.display = 'none';
+    } else if (nextLayout === 'pip') {
+      // Floating 216px corner PiP monitor
+      card.style.cssText = [
+        'position:fixed;right:14px;bottom:86px;z-index:42;width:216px;',
+        'background:rgba(15,23,42,0.88);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);',
+        'border:1px solid rgba(56,189,248,0.48);border-radius:14px;overflow:hidden;',
+        'box-shadow:0 12px 32px rgba(0,0,0,0.5);color:#f8fafc;font-family:Inter,sans-serif;display:block;'
+      ].join('');
+      if (hdr) hdr.style.display = 'flex';
+      if (btns) btns.style.display = 'flex';
+      vid.style.cssText = 'width:100%;height:124px;object-fit:cover;display:block;background:#000;';
+      if (this.floatingBarEl) this.floatingBarEl.style.display = 'none';
+    } else if (nextLayout === 'split') {
+      // Live 50/50 Split Screen (below #top-hud z:26 & #bottom-drawer z:28)
+      if (isPortrait) {
+        // Top = Host, Bottom = Peer
+        card.style.cssText = [
+          'position:fixed;left:0;right:0;bottom:0;top:50%;z-index:20;width:100vw;height:50dvh;',
+          'background:#07090f;border-top:2px solid rgba(56,189,248,0.85);overflow:hidden;display:block;'
+        ].join('');
+        ['ar-video', 'gl-canvas', 'overlay-canvas'].forEach((id) => {
+          const el = $(id);
+          if (el) { el.style.transition = 'transform 180ms ease'; el.style.transform = 'translateY(-25vh)'; }
+        });
+      } else {
+        // Left = Host, Right = Peer
+        card.style.cssText = [
+          'position:fixed;top:0;bottom:0;right:0;left:50%;z-index:20;width:50vw;height:100dvh;',
+          'background:#07090f;border-left:2px solid rgba(56,189,248,0.85);overflow:hidden;display:block;'
+        ].join('');
+        ['ar-video', 'gl-canvas', 'overlay-canvas'].forEach((id) => {
+          const el = $(id);
+          if (el) { el.style.transition = 'transform 180ms ease'; el.style.transform = 'translateX(-25vw)'; }
+        });
+      }
+      if (hdr) hdr.style.display = 'none';
+      if (btns) btns.style.display = 'none';
+      vid.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;background:#000;';
+      if (this.floatingBarEl) this.floatingBarEl.style.display = 'flex';
+    } else if (nextLayout === 'peer') {
+      // Fullscreen Peer AR View (below #top-hud z:26 & #bottom-drawer z:28)
+      card.style.cssText = [
+        'position:fixed;inset:0;z-index:20;width:100vw;height:100dvh;',
+        'background:#07090f;overflow:hidden;display:block;'
+      ].join('');
+      if (hdr) hdr.style.display = 'none';
+      if (btns) btns.style.display = 'none';
+      vid.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;background:#000;';
+      if (this.floatingBarEl) this.floatingBarEl.style.display = 'flex';
+    }
+
+    this._styleLayoutButtons(nextLayout);
+  }
+
+  setLayout(nextLayout, { emit = true } = {}) {
+    if (!['solo', 'pip', 'split', 'peer'].includes(nextLayout)) return;
+    this.layout = nextLayout;
+    if (this.hasRemoteVideo) {
+      this._applyViewportLayout(nextLayout);
+    }
+    if (emit) {
+      this.onLayoutRequest?.(nextLayout);
+      try {
+        window.dispatchEvent(new CustomEvent('spatialsync:layout', { detail: { layout: nextLayout } }));
+      } catch (_) {}
+    }
+  }
+
+  _attachRemoteStream(stream, label) {
+    this._ensureMonitorDOM();
+    this.hasRemoteVideo = true;
+
     const titleEl = this.monitorCardEl.querySelector('#peer-cam-title');
     if (titleEl) titleEl.textContent = `📡 ${label}`;
-    this.monitorCardEl.style.display = 'block';
 
     if (this.remoteVideoEl) {
       this.remoteVideoEl.srcObject = stream;
       this.remoteVideoEl.play().catch(() => {});
       this.onRemoteStream?.(this.remoteVideoEl, label);
     }
+
+    this.setLayout(this.layout || 'pip', { emit: true });
     toast(`📡 Live Peer Cam Connected: ${label}`, 'ok');
   }
 
   stopAll() {
     this.sharing = false;
     this.watching = false;
+    this.hasRemoteVideo = false;
     this.remoteDescSet = false;
     this.addedIceCount = 0;
+
+    this._resetHostViewportShift();
 
     if (this.unsubSignal) {
       try { this.unsubSignal(); } catch (_) {}
@@ -394,12 +553,12 @@ class PeerCamDirector {
     if (this.monitorCardEl) {
       this.monitorCardEl.style.display = 'none';
     }
+    if (this.floatingBarEl) {
+      this.floatingBarEl.style.display = 'none';
+    }
     this.onRemoteStream?.(null, '');
   }
 
-  /* =======================================================================
-     6-DoF PEER CAMERA FRUSTUMS (ZERO-BANDWIDTH BACKUP)
-     ======================================================================= */
   updatePeerFrustums(participants = []) {
     if (!this.anchorGroup) return;
     const seen = new Set();
