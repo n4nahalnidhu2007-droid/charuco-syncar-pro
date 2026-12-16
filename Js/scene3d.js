@@ -12,6 +12,7 @@ import {
 import { masterBoardCanvas } from './charuco.js';
 import { DepthOcclusion } from './depth_occlusion.js';
 import { buildCADMesh, buildScultaMesh, exportObjectToSTL, exportScultaCAD } from './cad_builder.js';
+import { isTeachingModelId, buildTeachingModel } from './teaching_models.js';
 
 
 export const glCanvas = $('gl-canvas');
@@ -473,6 +474,24 @@ function updateUndoButtonsUI() {
   });
 }
 
+function upgradeTeachingPresetButtons() {
+  const btns = document.querySelectorAll('.preset-add');
+  if (!btns.length) return;
+  const specs = [
+    { preset: 'motor',    label: '+ 2-Stroke Engine' },
+    { preset: 'heart',    label: '+ Beating Heart' },
+    { preset: 'building', label: '+ Smart Tower' },
+    { preset: 'gyro',     label: '+ Gyro-Core' }
+  ];
+  btns.forEach((btn, i) => {
+    const item = specs[i];
+    if (!item) return;
+    btn.dataset.preset = item.preset;
+    btn.textContent = item.label;
+    if (i < 3) btn.classList.add('cyan');
+  });
+}
+
 function mountRoomPinsCard() {
   const pane = $('pane-objects');
   if (!pane || $('card-room-pins')) return;
@@ -520,6 +539,8 @@ function mountRoomPinsCard() {
 }
 
 function mountUpgrade4TouchUI() {
+  upgradeTeachingPresetButtons();
+
   const resetSelBtn = $('btn-obj-reset');
   if (resetSelBtn && resetSelBtn.parentElement && !$('btn-obj-undo')) {
     const grp = document.createElement('div');
@@ -710,7 +731,7 @@ export function rebuildBoardVisuals() {
 }
 
 /* =========================================================================
-   3D OBJECTS (PRESETS, TEXT-TO-3D, SCULTA B-REP, CSG, GLB/OBJ/STL)
+   3D OBJECTS (TEACHING MODELS, PRESETS, TEXT-TO-3D, SCULTA B-REP, CSG, MESH)
    ========================================================================= */
 const COLOR_WORDS = {
   red: '#ef4444', blue: '#3b82f6', green: '#10b981', yellow: '#eab308', orange: '#f97316',
@@ -741,6 +762,12 @@ export function parseText3D(raw) {
 }
 
 function buildPresetOrTextMesh(o) {
+  if (o.kind === 'preset' && isTeachingModelId(o.modelId)) {
+    const built = buildTeachingModel(o.modelId, { color: o.color, wf: o.wf });
+    enableShadowsOnGroup(built.root);
+    return built;
+  }
+
   const acc = new THREE.Color(o.color || '#22d3ee'), wf = Boolean(o.wf);
   const metal = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.18, metalness: 0.92, envMapIntensity: 1.35, wireframe: wf });
   const dark  = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.36, metalness: 0.72, envMapIntensity: 1.1, wireframe: wf });
@@ -886,7 +913,7 @@ export async function reconcileSceneObjects() {
       const pivot = new THREE.Group();
       pivot.userData.sceneObjId = o.id;
       anchorGroup.add(pivot);
-      rt = { pivot, root: null, anim: [], exp: [], spin: 0, sig: '', disp: { px: o.px, py: o.py, pz: o.pz, rx: o.rx, ry: o.ry, rz: o.rz, sc: o.sc, ex: o.ex } };
+      rt = { pivot, root: null, anim: [], exp: [], teaching: null, spin: 0, sig: '', disp: { px: o.px, py: o.py, pz: o.pz, rx: o.rx, ry: o.ry, rz: o.rz, sc: o.sc, ex: o.ex } };
       objectRuntimes.set(o.id, rt);
     }
     rt.pivot.userData.sceneObjId = o.id;
@@ -894,6 +921,7 @@ export async function reconcileSceneObjects() {
     if (rt.sig !== sig) {
       rt.sig = sig;
       if (rt.root) { rt.pivot.remove(rt.root); dispose3D(rt.root); rt.root = null; }
+      rt.teaching = null;
       try {
         const built = (o.kind === 'preset' || o.kind === 'text3d')
           ? buildPresetOrTextMesh(o)
@@ -902,7 +930,9 @@ export async function reconcileSceneObjects() {
               : (o.kind === 'cad' ? await buildCADMesh(o.spec, { color: o.color, wf: o.wf }) : await loadCustomMesh(o)));
 
         if (objectRuntimes.get(o.id) === rt && rt.sig === sig) {
-          rt.root = built.root; rt.anim = built.anim; rt.exp = built.exp; rt.pivot.add(rt.root);
+          rt.root = built.root; rt.anim = built.anim; rt.exp = built.exp;
+          rt.teaching = built.teaching || null;
+          rt.pivot.add(rt.root);
         } else dispose3D(built.root);
       } catch (_) {
         const fb = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.04), new THREE.MeshStandardMaterial({ color: 0xf59e0b, wireframe: true }));
@@ -919,10 +949,10 @@ export function addSceneObject(overrides = {}, silent = false) {
   const idx = STATE.objects.length;
   const ang = idx * 2.4, rad = idx === 0 ? 0 : Math.min(84, 34 + idx * 8);
   const obj = {
-    id: uidGen('obj'), kind: 'preset', name: 'Gyro-Core', modelId: 'gyro',
+    id: uidGen('obj'), kind: 'preset', name: '2-Stroke Engine', modelId: 'motor',
     spec: null, url: null, fileExt: null, fileData: null, localOnly: false, vis: true,
     px: Math.round(Math.cos(ang) * rad), py: 0, pz: Math.round(Math.sin(ang) * rad * 0.65),
-    rx: 0, ry: 0, rz: 0, sc: 1.0, color: '#22d3ee', spin: true, wf: false, ex: 0,
+    rx: 0, ry: 0, rz: 0, sc: 1.0, color: '#38bdf8', spin: false, wf: false, ex: 0,
     ...overrides
   };
   STATE.objects.push(obj);
@@ -934,6 +964,7 @@ export function addSceneObject(overrides = {}, silent = false) {
 }
 
 function getObjectKindMeta(o) {
+  if (o.kind === 'preset' && isTeachingModelId(o.modelId)) return { label: 'Teaching', cls: 'cyan' };
   if (o.kind === 'sculta') return { label: 'B-Rep', cls: 'cyan' };
   if (o.kind === 'cad') return { label: 'CAD', cls: 'ok' };
   if (o.kind === 'text3d') return { label: 'Shape', cls: '' };
@@ -987,6 +1018,7 @@ export function syncSlidersFromSelected() {
   if ($('sl-pz')) { $('sl-pz').min = b.minZ; $('sl-pz').max = b.maxZ; }
 
   const sel = getSelectedObj();
+  hooks.onSelectionSynced?.(sel);
   if (btnExportStep) {
     btnExportStep.style.display = (sel && sel.kind === 'sculta') ? 'inline-flex' : 'none';
   }
@@ -1441,6 +1473,7 @@ export function updateModeButtons() {
       $('txt-engine').textContent = STATE.arLocked ? 'AR LOCKED' : 'AR SEARCH';
     }
   }
+  hooks.onSelectionSynced?.(getSelectedObj());
   updateEditHintPill();
 }
 
