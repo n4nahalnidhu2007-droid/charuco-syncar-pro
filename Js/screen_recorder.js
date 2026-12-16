@@ -8,7 +8,7 @@ import { $, STATE, toast } from './state.js';
 const MAX_LONG_SIDE = 1280;
 const RECORD_FPS = 30;
 const LAYOUTS = ['solo', 'pip', 'split', 'peer'];
-const LAYOUT_LABELS = { solo: 'Solo', pip: 'PiP', split: 'Split', peer: 'Peer' };
+const LAYOUT_LABELS = { solo: 'Solo', pip: 'PiP', split: 'Split', peer: 'Full' };
 
 function formatDuration(ms) {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -107,6 +107,16 @@ class ScreenRecorderEngine {
 
     this.barEl = null;
     this.modalEl = null;
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('spatialsync:layout', (e) => {
+        const lay = e?.detail?.layout;
+        if (lay && LAYOUTS.includes(lay) && lay !== this.layout) {
+          this.layout = lay;
+          this._syncBarUI();
+        }
+      });
+    }
   }
 
   isRecording() { return this.recording; }
@@ -123,24 +133,28 @@ class ScreenRecorderEngine {
     this.watermarkEnabled = Boolean(on);
   }
 
-  setLayout(nextLayout) {
+  setLayout(nextLayout, { emit = true } = {}) {
     if (!LAYOUTS.includes(nextLayout)) return;
     this.layout = nextLayout;
     this._syncBarUI();
+    if (emit) {
+      try {
+        window.dispatchEvent(new CustomEvent('spatialsync:layout', { detail: { layout: nextLayout } }));
+      } catch (_) {}
+    }
   }
 
   cycleLayout() {
     const hasPeer = this._hasLiveRemotePeer();
     if (!hasPeer) {
-      this.layout = 'solo';
-      toast('Connect a Peer AR Cam first to use PiP / Split', 'info');
-      this._syncBarUI();
+      this.setLayout('solo', { emit: false });
+      toast('Connect a Peer AR Cam first to use PiP / Split / Full', 'info');
       return;
     }
     const idx = (LAYOUTS.indexOf(this.layout) + 1) % LAYOUTS.length;
-    this.layout = LAYOUTS[idx];
-    toast(`Studio Layout: ${LAYOUT_LABELS[this.layout]}`, 'ok');
-    this._syncBarUI();
+    const next = LAYOUTS[idx];
+    this.setLayout(next, { emit: true });
+    toast(`Studio Layout: ${LAYOUT_LABELS[next]}`, 'ok');
   }
 
   setRemotePeerSource(videoEl, label = 'Peer AR') {
@@ -202,14 +216,14 @@ class ScreenRecorderEngine {
       ctx.restore();
     }
 
-    // 3. Three.js WebGL Canvas
+    // 3. Three.js WebGL Canvas (center-crop drawCover prevents stretching in Split mode)
     if (glCanvas && glCanvas.width > 0 && glCanvas.height > 0) {
-      ctx.drawImage(glCanvas, dx, dy, dw, dh);
+      drawCover(ctx, glCanvas, dx, dy, dw, dh, false);
     }
 
     // 4. 2D Overlay (Markers, Hand Skeleton, Palm Wheel, Teaching Callouts)
     if (ovCanvas && ovCanvas.width > 0 && ovCanvas.height > 0) {
-      ctx.drawImage(ovCanvas, dx, dy, dw, dh);
+      drawCover(ctx, ovCanvas, dx, dy, dw, dh, false);
     }
   }
 
@@ -244,9 +258,6 @@ class ScreenRecorderEngine {
     ctx.restore();
   }
 
-  /**
-   * Called at the end of animate() in Js/sync_main.js ONLY when recording.
-   */
   captureFrame(sources = {}) {
     if (!this.recording || this.paused || this.fullTabMode) return;
     this._sizeCompositor();
@@ -265,17 +276,33 @@ class ScreenRecorderEngine {
       drawCover(ctx, this.remoteVideo, 0, 0, w, h, false);
       this._drawBadge(ctx, `📡 ${this.remoteLabel}`, 14, h - 42, '#34d399');
     } else if (activeLayout === 'split') {
-      const halfW = Math.floor(w * 0.5);
-      this._drawLocalScene(ctx, 0, 0, halfW, h, sources);
-      ctx.fillStyle = '#07090f';
-      ctx.fillRect(halfW, 0, w - halfW, h);
-      drawCover(ctx, this.remoteVideo, halfW, 0, w - halfW, h, false);
+      if (h > w) {
+        // Portrait 50/50 Top (Host) / Bottom (Peer)
+        const halfH = Math.floor(h * 0.5);
+        this._drawLocalScene(ctx, 0, 0, w, halfH, sources);
+        ctx.fillStyle = '#07090f';
+        ctx.fillRect(0, halfH, w, h - halfH);
+        drawCover(ctx, this.remoteVideo, 0, halfH, w, h - halfH, false);
 
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.75)';
-      ctx.fillRect(halfW - 1, 0, 2, h);
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.8)';
+        ctx.fillRect(0, halfH - 1, w, 2);
 
-      this._drawBadge(ctx, '👑 Host View', 12, h - 40, '#38bdf8');
-      this._drawBadge(ctx, `📡 ${this.remoteLabel}`, halfW + 12, h - 40, '#34d399');
+        this._drawBadge(ctx, '👑 Host View', 12, halfH - 38, '#38bdf8');
+        this._drawBadge(ctx, `📡 ${this.remoteLabel}`, 12, h - 38, '#34d399');
+      } else {
+        // Landscape 50/50 Left (Host) / Right (Peer)
+        const halfW = Math.floor(w * 0.5);
+        this._drawLocalScene(ctx, 0, 0, halfW, h, sources);
+        ctx.fillStyle = '#07090f';
+        ctx.fillRect(halfW, 0, w - halfW, h);
+        drawCover(ctx, this.remoteVideo, halfW, 0, w - halfW, h, false);
+
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.8)';
+        ctx.fillRect(halfW - 1, 0, 2, h);
+
+        this._drawBadge(ctx, '👑 Host View', 12, h - 40, '#38bdf8');
+        this._drawBadge(ctx, `📡 ${this.remoteLabel}`, halfW + 12, h - 40, '#34d399');
+      }
     } else if (activeLayout === 'pip') {
       this._drawLocalScene(ctx, 0, 0, w, h, sources);
       const pipW = Math.round(w * 0.28);
@@ -343,7 +370,6 @@ class ScreenRecorderEngine {
 
       const finalTracks = [...videoStream.getVideoTracks()];
 
-      // Optional Mic Narration (graceful fallback if denied or busy with Voice AI)
       if (this.micEnabled && !this.fullTabMode) {
         try {
           const micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
