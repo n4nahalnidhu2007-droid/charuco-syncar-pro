@@ -11,7 +11,7 @@ import {
   rotateObjectCameraRelative, bakeAutoSpinIfNeeded, updateEditHintPill
 } from './scene3d.js';
 
-const PAGE_TITLES = ['Controls', 'Quick Spawn', '3D Keyboard'];
+const PAGE_TITLES = ['Controls', 'Teaching Spawn', '3D Keyboard'];
 
 /* =========================================================================
    APPROVED TIMINGS, ZERO-PHANTOM-CLICK THRESHOLDS & GLASS DEFAULTS
@@ -447,7 +447,6 @@ export const SpatialOS = (() => {
     mainButtons = [];
     ctx.clearRect(0, 0, cv.width, cv.height);
 
-    // Charcoal Smoked-Glass Surface (matches 2D Spatial UI)
     ctx.fillStyle = `rgba(22, 24, 30, ${glassA.toFixed(2)})`;
     roundRect(ctx, 4, 4, cv.width - 8, cv.height - 8, 28);
     ctx.fill();
@@ -496,12 +495,12 @@ export const SpatialOS = (() => {
       ].forEach((b) => drawGlassButton(ctx, mainButtons, b, 'main', now));
     } else if (STATE.arPanelPage === 1) {
       [
-        { id: 'sp_gyro',     label: '+ Gyro-Core',  x: 24,  y: 92,  w: 186, h: 110, fs: 18 },
-        { id: 'sp_pavilion', label: '+ Pavilion',   x: 227, y: 92,  w: 186, h: 110, fs: 18 },
-        { id: 'sp_atom',     label: '+ Atom',       x: 430, y: 92,  w: 186, h: 110, fs: 18 },
-        { id: 'sp_drone',    label: '+ Drone',      x: 24,  y: 222, w: 186, h: 110, fs: 18 },
-        { id: 'sp_cube',     label: '+ Glass Cube', x: 227, y: 222, w: 186, h: 110, fs: 18 },
-        { id: 'sp_rocket',   label: '+ Rocket',     x: 430, y: 222, w: 186, h: 110, fs: 18, primary: true }
+        { id: 'sp_motor',    label: '+ 2-Stroke Eng', x: 24,  y: 92,  w: 186, h: 110, fs: 17, primary: true },
+        { id: 'sp_heart',    label: '+ Beating Heart', x: 227, y: 92,  w: 186, h: 110, fs: 17, primary: true },
+        { id: 'sp_building', label: '+ Smart Tower',   x: 430, y: 92,  w: 186, h: 110, fs: 17, primary: true },
+        { id: 'sp_gyro',     label: '+ Gyro-Core',     x: 24,  y: 222, w: 186, h: 110, fs: 18 },
+        { id: 'sp_cube',     label: '+ Glass Cube',    x: 227, y: 222, w: 186, h: 110, fs: 18 },
+        { id: 'sp_rocket',   label: '+ Rocket',        x: 430, y: 222, w: 186, h: 110, fs: 18 }
       ].forEach((b) => drawGlassButton(ctx, mainButtons, b, 'main', now));
     } else {
       ctx.fillStyle = 'rgba(10, 12, 16, 0.78)';
@@ -671,10 +670,10 @@ export const SpatialOS = (() => {
     else if (b.id === 'scDn' && sel) { sel.sc = clamp(+(sel.sc - 0.15).toFixed(2), 0.3, 2.5); syncSlidersFromSelected(); hooks.syncRoomState(); }
     else if (b.id === 'scUp' && sel) { sel.sc = clamp(+(sel.sc + 0.15).toFixed(2), 0.3, 2.5); syncSlidersFromSelected(); hooks.syncRoomState(); }
     else if (b.id === 'exp' && sel) { sel.ex = sel.ex > 0.5 ? 0 : 1; syncSlidersFromSelected(); hooks.syncRoomState(); }
-    else if (b.id === 'sp_gyro') addSceneObject({ kind: 'preset', modelId: 'gyro', name: 'Gyro-Core' });
-    else if (b.id === 'sp_pavilion') addSceneObject({ kind: 'preset', modelId: 'pavilion', name: 'Pavilion' });
-    else if (b.id === 'sp_atom') addSceneObject({ kind: 'preset', modelId: 'atom', name: 'Solar Atom' });
-    else if (b.id === 'sp_drone') addSceneObject({ kind: 'preset', modelId: 'drone', name: 'Cyber Drone' });
+    else if (b.id === 'sp_motor') addSceneObject({ kind: 'preset', modelId: 'motor', name: '2-Stroke Engine', color: '#38bdf8', spin: false });
+    else if (b.id === 'sp_heart') addSceneObject({ kind: 'preset', modelId: 'heart', name: 'Beating Heart', color: '#fb7185', spin: false });
+    else if (b.id === 'sp_building') addSceneObject({ kind: 'preset', modelId: 'building', name: 'Smart Tower', color: '#22d3ee', spin: false });
+    else if (b.id === 'sp_gyro') addSceneObject({ kind: 'preset', modelId: 'gyro', name: 'Gyro-Core', color: '#22d3ee', spin: true });
     else if (b.id === 'sp_cube') addSceneObject({ kind: 'text3d', name: 'Glass Cube', modelId: 'cube', spec: { shape: 'cube', mat: 'glass' }, color: '#22d3ee', spin: false });
     else if (b.id === 'sp_rocket') addSceneObject({ kind: 'text3d', name: 'Gold Rocket', modelId: 'rocket', spec: { shape: 'rocket', mat: 'metal' }, color: '#fbbf24', spin: false });
     else if (b.id === 'k_SPC') STATE.arTypedText += ' ';
