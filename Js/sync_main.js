@@ -35,6 +35,7 @@ import { TeachingHUD } from './teaching_hud.js';
 import { ScreenRecorder } from './screen_recorder.js';
 import { PeerCam } from './peer_cam.js';
 import { StudioFX } from './studio_fx.js';
+import { OpticalMirror } from './optical_mirror.js';
 
 MODE_NAMES.xr = 'ARCore XR';
 MODE_NAMES.ios_xr = 'Spatial XR';
@@ -59,7 +60,8 @@ function updateToolsIndicator() {
     STATE.gravityOn ||
     ScreenRecorder.isRecording() ||
     PeerCam.isSharing() ||
-    PeerCam.isWatching()
+    PeerCam.isWatching() ||
+    OpticalMirror.isActive()
   );
   dot.classList.toggle('hidden', !anyActive);
 }
@@ -964,6 +966,7 @@ function cleanupPresence() {
 async function leaveRoomToLobby() {
   VoiceAI.stop();
   PeerCam.stopAll();
+  OpticalMirror.setActive(false);
   if (ScreenRecorder.isRecording()) ScreenRecorder.stop();
   RoomMapper.setRelocalization(false);
   if (WebXRStudio.isActive()) {
@@ -1689,7 +1692,9 @@ function animate(now) {
   if (frameIdx % 6 === 0 && $('pane-scan')?.classList.contains('active')) renderRadarSVG();
 
   stepSceneObjects(dt, now);
-  StudioFX.update(dt, now);
+  if (!OpticalMirror.isActive()) {
+    StudioFX.update(dt, now);
+  }
 
   if (activeTeachingRuntime && anchorGroup.visible && STATE.mode !== 'vr') {
     try {
@@ -1759,6 +1764,7 @@ function bootApp() {
     if ($('lobby-dev-id-tag')) $('lobby-dev-id-tag').textContent = `ID: ${STATE.deviceId.slice(-6).toUpperCase()}`;
 
     StudioFX.init({ scene, camera, controls, selectionRing });
+    OpticalMirror.init({ scene, renderer, anchorGroup, onToggle: updateToolsIndicator });
 
     PeerCam.init({
       anchorGroup,
